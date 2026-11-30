@@ -6,6 +6,11 @@
 
 static int client_of(int seat){ return 1000 + seat; }
 
+bool plays_later(const match_options& options, int hand){
+  if(options.switch_after <= 0 || hand < options.switch_after) return false;
+  return !options.switch_back || (hand / options.switch_after) % 2 == 1;
+}
+
 match_result run_match(const std::vector<bot_style>& styles, const match_options& options){
   match_result result;
   table_config config;
@@ -35,8 +40,9 @@ match_result run_match(const std::vector<bot_style>& styles, const match_options
   opponent_tracker reads;
   std::vector<bot_style> playing = styles;
   for(int hand = 0; hand < options.hands; hand++){
-    if(options.switch_after > 0 && hand == options.switch_after){
-      for(size_t i = 0; i < playing.size() && i < options.styles_after.size(); i++) playing[i] = options.styles_after[i];
+    bool later = plays_later(options, hand);
+    for(size_t i = 0; i < playing.size() && i < options.styles_after.size(); i++){
+      playing[i] = later ? options.styles_after[i] : styles[i];
     }
     for(size_t i = 0; i < styles.size(); i++){
       t.set_stack(i, options.chips);

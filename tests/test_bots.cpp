@@ -127,6 +127,37 @@ TEST(bot_rules_after_the_flop){
   CHECK(rules(turn_state({"Ah", "4h"}, {"Kh", "9h", "2c"}, 112, 100, 100, 190, 190)).action == "fold");
 }
 
+TEST(bot_bluff_looks_tight_but_bluffs_after_the_flop){
+  // Before the flop it plays exactly the hands "rules" plays, so it looks just as tight.
+  const char* hands[][2] = {{"As", "Ah"}, {"7d", "2c"}, {"8d", "8c"}, {"Kd", "Qd"}, {"9s", "4h"}};
+  for(auto& h : hands){
+    for(int bet : {2, 8, 40}){
+      json st = turn_state({h[0], h[1]}, {}, bet + 3, bet, bet, 2 * bet, 200);
+      std::mt19937 rng(1);
+      bot_move b = decide(st, bot_style::BLUFF, rng);
+      bot_move r = rules(st);
+      CHECK(b.action == r.action && b.amount == r.amount);
+    }
+  }
+  // After the flop, with nothing at all and nobody betting: it bets half the pot.
+  std::mt19937 rng(1);
+  bot_move m = decide(turn_state({"4h", "3d"}, {"Ks", "Jc", "9d"}, 12, 0, 0, 2, 190), bot_style::BLUFF, rng);
+  CHECK(m.action == "raise" && m.amount == 6);
+  // Bet into with nothing: it never calls, and sometimes raises to three times the bet.
+  int raises = 0, folds = 0;
+  for(unsigned seed = 1; seed <= 50; seed++){
+    std::mt19937 r(seed);
+    bot_move b = decide(turn_state({"4h", "3d"}, {"Ks", "Jc", "9d"}, 18, 6, 6, 12, 190), bot_style::BLUFF, r);
+    raises += b.action == "raise" && b.amount == 18;
+    folds += b.action == "fold";
+  }
+  CHECK_EQ(raises + folds, 50);
+  CHECK(raises > 5 && folds > 5);
+  // A set bet into: raise.
+  m = decide(turn_state({"7h", "7d"}, {"Ks", "7c", "2d"}, 22, 10, 10, 20, 190), bot_style::BLUFF, rng);
+  CHECK(m.action == "raise" && m.amount == 30);
+}
+
 TEST(bot_raises_stay_in_the_allowed_range){
   // The set wants to raise to 30, but only 25 is left: it goes all in instead.
   bot_move m = rules(turn_state({"7h", "7d"}, {"Ks", "7c", "2d"}, 22, 10, 10, 20, 25));

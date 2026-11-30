@@ -18,7 +18,9 @@ Run it from this folder, after `make` in the repository:
 Opponent statistics: with --session N the same opponents stay for about N
 hands, so the learner can read their habits (the last 10 numbers it sees, see
 opponent_stats.h); --switch P makes them change style halfway through P% of
-the sessions. --start-from accepts a network trained before those numbers
+the sessions. --con P makes the opponents cons in P% of the sessions: they
+play tight ("rules") and bluff ("bluff", the same hands bluffed after the
+flop) in turns, so a tight reputation is not to be trusted. --start-from accepts a network trained before those numbers
 existed (37 inputs): it is widened with zero weights for the new inputs, so it
 starts out playing exactly as before.
 
@@ -78,6 +80,8 @@ class Args:
     """hands the same opponents stay for, so their statistics mean something (1: new ones every hand)"""
     switch: int = 0
     """percent of sessions in which the opponents change style halfway"""
+    con: int = 0
+    """percent of sessions in which the opponents are cons: tight (rules) and bluffing (bluff) in turns"""
 
     # Algorithm specific arguments
     total_timesteps: int = 3000000
@@ -224,7 +228,8 @@ if __name__ == "__main__":
     def open_tables(round_number, pool_files):
         # A new seed each time, or the tables would deal the same cards again.
         return PokerVecEnv(args.num_envs, args.num_procs, args.seed * 1000 + round_number, args.opponents,
-                           args.players, args.opponent_model or None, pool_files, args.session, args.switch)
+                           args.players, args.opponent_model or None, pool_files, args.session, args.switch,
+                           args.con)
 
     pool = Pool(args) if args.self_play else None
     if args.self_play and "rl" not in [part.split(":")[0] for part in args.opponents.split(",")]:
@@ -259,7 +264,8 @@ if __name__ == "__main__":
     next_done = torch.zeros(args.num_envs)
     recent = []   # (big blinds won, hands) of the last iterations, for a steadier score
     print(f"{num_iterations} updates of {batch_size} decisions, against {args.opponents}, {args.players} players"
-          + (f", sessions of about {args.session} hands ({args.switch}% switch style)" if args.session > 1 else "")
+          + (f", sessions of about {args.session} hands ({args.switch}% switch style, {args.con}% cons)"
+             if args.session > 1 else "")
           + (f", self-play: a new version every {args.snapshot_every} updates" if pool else ""))
 
     for iteration in range(1, num_iterations + 1):

@@ -27,7 +27,14 @@ struct match_options{
   // instead, under the same name: a player who changes style without warning.
   int switch_after = 0;
   std::vector<bot_style> styles_after;
+  // With switch_after: change back and forth every switch_after hands, as a
+  // con does who plays tight for a while to look tight, then bluffs, then
+  // plays tight again to win the reputation back.
+  bool switch_back = false;
 };
+
+// Whether the seats play styles_after in this hand (counted from 0).
+bool plays_later(const match_options& options, int hand);
 
 struct match_seat{
   std::string name;

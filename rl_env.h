@@ -30,6 +30,10 @@ struct rl_env_options{
   // style without warning, while what was learned about them stays: the
   // learner has to notice from the statistics that they now play differently.
   int switch_percent = 0;
+  // Percent of sessions in which every opponent is a con instead: they play
+  // "rules" (tight) and "bluff" (the same hands, bluffed after the flop) in
+  // turns of 20 to 100 hands, so a tight reputation is not to be trusted.
+  int con_percent = 0;
 };
 
 struct rl_step{
@@ -65,6 +69,7 @@ class rl_env{
     opponent_tracker reads;          // what everyone has seen of the others this session
     int session_left = 0;            // hands to go with these opponents
     int switch_at = -1;              // session_left at which they change style (-1: they do not)
+    int con_turn = 0;                // hands per turn of a con session (0: not one)
     bot_view view;
     rl_observation seen;
     bool hand_running = false;

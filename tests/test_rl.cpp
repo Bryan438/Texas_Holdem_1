@@ -468,3 +468,51 @@ TEST(match_seat_can_change_style_without_warning){
   CHECK_EQ(raises_after, 0);      // a calling station never does
   CHECK(r.seats[1].name == "random-2");   // same name: nobody was told
 }
+
+TEST(match_seat_can_switch_back_and_forth){
+  match_options options;
+  options.hands = 400;
+  options.switch_after = 100;
+  options.switch_back = true;
+  options.styles_after = {bot_style::RULES, bot_style::CALLING};
+  CHECK(!plays_later(options, 99));
+  CHECK(plays_later(options, 100));
+  CHECK(plays_later(options, 199));
+  CHECK(!plays_later(options, 200));
+  CHECK(plays_later(options, 300));
+  match_result r = run_match({bot_style::RULES, bot_style::RANDOM}, options);
+  CHECK_EQ(r.illegal_moves, 0);
+  int raises[4] = {0, 0, 0, 0};   // by turns of 100 hands: random, calling, random, calling
+  for(size_t h = 0; h < r.records.size(); h++){
+    for(const json& a : r.records[h]["actions"]){
+      raises[h / 100] += a["seat"] == 1 && (a["action"] == "raise" || a["action"] == "bet");
+    }
+  }
+  CHECK(raises[0] > 5 && raises[2] > 5);
+  CHECK_EQ(raises[1] + raises[3], 0);
+}
+
+TEST(rl_env_con_sessions_play_tight_then_bluff){
+  // Calling stations never bet; in a con session the same seats bet after the
+  // flop now and then (the bluffing turns), which the statistics pick up.
+  rl_env_options options;
+  options.seed = 3;
+  options.session_hands = 300;
+  options.con_percent = 100;
+  options.opponents = {{bot_style::CALLING, 1}};
+  const int M = RL_BASE_FEATURES;
+  std::vector<float> runs[2];
+  for(int run = 0; run < 2; run++){
+    rl_env env(options);
+    float most_aggressive = 0;
+    for(int i = 0; i < 600; i++){
+      const rl_observation& seen = env.observation();
+      most_aggressive = std::max(most_aggressive, seen.features[M + 2]);
+      rl_step step = env.step(seen.allowed[RL_CALL] ? RL_CALL : RL_FOLD);
+      runs[run].push_back(step.reward + step.other_net + seen.features[M + 2]);
+    }
+    CHECK_EQ(env.illegal_moves(), 0);
+    CHECK(most_aggressive > 0.4);       // above the 0.35 of a stranger: someone bet
+  }
+  CHECK(runs[0] == runs[1]);            // and the same seed plays the same hands
+}
