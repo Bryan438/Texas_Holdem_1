@@ -34,6 +34,8 @@ static void usage(const char* program){
           "                    learn their habits (default 1: new ones every hand)\n"
           "  --switch P        percent of sessions in which the opponents change style\n"
           "                    halfway (default 0)\n"
+          "  --con P           percent of sessions in which the opponents are cons: tight\n"
+          "                    (rules) and bluffing (bluff) in turns of 20 to 100 hands\n"
           "  --chips N         chips every seat starts every hand with (default 200)\n"
           "  --seed N          same seed, same cards (default 1)\n",
           program, bot_style_list());
@@ -64,6 +66,7 @@ int main(int argc, char* argv[]){
     else if(arg == "--chips") options.chips = atoi(value.c_str());
     else if(arg == "--session") options.session_hands = atoi(value.c_str());
     else if(arg == "--switch") options.switch_percent = atoi(value.c_str());
+    else if(arg == "--con") options.con_percent = atoi(value.c_str());
     else if(arg == "--seed") options.seed = (unsigned)strtoul(value.c_str(), nullptr, 10);
     else if(arg == "--players"){
       players.clear();

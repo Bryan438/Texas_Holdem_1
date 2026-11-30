@@ -21,6 +21,9 @@ enum class bot_style{
   EQUITY,   // simulates the rest of the hand to estimate its chance of winning,
             // then compares that with the price of calling
   RL,       // a neural network trained by playing the other styles (see rl_policy.h)
+  BLUFF,    // a con: enters as few pots as "rules" does, so it looks tight, but
+            // after the flop bets whatever it holds and often raises with nothing.
+            // A test opponent (thmatch, training), not offered in the web page.
 };
 
 bool parse_bot_style(const std::string& name, bot_style& out);

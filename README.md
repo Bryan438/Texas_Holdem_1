@@ -273,7 +273,11 @@ Styles (`bot.cpp`):
     pass (rank counts and suit bit masks) instead of trying all 21 five-card hands. It is 13x
     faster and the tests check it gives the same score as `evaluate_best`.
 
-- `rl` - a small neural network that learned by playing the four styles above and itself;
+- `bluff` - a test opponent, not offered in the web page: a con. Before the flop it plays
+  exactly the hands `rules` plays, so it looks just as tight; after the flop it bets whatever
+  it holds (at the sizes `rules` bets for value) and raises a bet four times in ten with
+  nothing. See [A con](#a-con-tight-then-bluffing).
+- `rl` - a small neural network that learned by playing the styles above and itself;
   nobody wrote its rules. It keeps statistics on each opponent and plays them differently.
   See [A bot that learns](#a-bot-that-learns).
 
@@ -321,8 +325,9 @@ decisions against the other styles and was nudged towards the choices that won c
   `ppo.py`, MIT): `thenv` runs real tables with the learner in seat 0 and the other styles
   in the rest, and talks to the Python trainer over a pipe. The reward is the big blinds won
   when a hand ends. The first network (mix2) took 6 million decisions in two runs (below),
-  about fifteen minutes on a laptop; the one built in now (os1) trained 12 million more
-  with opponent statistics, about 35 minutes (see [Opponent statistics](#opponent-statistics)).
+  about fifteen minutes on a laptop; os1 trained 12 million more with opponent statistics,
+  and the one built in now (os2) 12 million more against cons, about 35 minutes each (see
+  [Opponent statistics](#opponent-statistics) and [A con](#a-con-tight-then-bluffing)).
 - **Playing**: the trained network is built into `thbot` and `thmatch`
   (`rl_model_data.cpp`); C++ runs it directly, so playing needs no Python.
 
@@ -447,10 +452,10 @@ The last line tests a change of style: seat 2 plays `rules` for 2000 hands, then
 style, here the exploiter of mix2 (a maniac), under the same name; `thmatch` scores the
 hands after the switch on their own. `--no-reads` plays without the statistics.
 
-The result, os1, is better than mix2 on every count we measured but one, so it is now the
-built-in network (heads-up, bb/100, 95% interval):
+The result, os1, is better than mix2 on every count we measured but one, so it became the
+built-in network, until os2 below (heads-up, bb/100, 95% interval):
 
-| Heads-up, bb/100 | os1 (built in) | os1, statistics off | mix2 |
+| Heads-up, bb/100 | os1 | os1, statistics off | mix2 |
 |---|---|---|---|
 | vs mix2, 50,000 hands | +58.4 ± 14.0 | +65.6 ± 15.6 | |
 | vs lg1, 50,000 hands | +99.7 ± 29.5 | | +64.3 ± 21.1 |
@@ -479,9 +484,74 @@ rules +181, calling -2595.
   memory of the maniac to fade.
 - Against `random` it wins less than mix2. `equity` is a draw within the interval.
 
-What is still not known: how it does against people, and against a player who plays tight
-for a hundred hands on purpose and then bluffs. The exploiters here are fixed networks that
-cannot plan over many hands.
+#### A con: tight, then bluffing
+
+Statistics can be played: a player who folds for a hundred hands looks tight, and a tight
+player's bets are believed. The `bluff` style tests this. It enters the same pots `rules`
+does, so its VPIP and PFR say "rock", but after the flop it bets anything. `thmatch --every N`
+seats a con that changes back and forth: a seat written `rules/bluff` plays `rules` for N
+hands, `bluff` for N, and so on, and the bluffing hands are scored on their own.
+
+```bash
+./thmatch --hands 40000 --every 50 rl rules/bluff
+```
+
+os1 still beat it, but it was fooled a little and left a lot on the table. With cons
+switching every 50 hands it won less with its statistics than without (+70 against +99),
+and against `bluff` all along it won less than mix2, which reads nobody (+112 against +169):
+it gave up too often when a tight player bet.
+
+So os2 trained on from os1, the same way plus `bluff` among the opponents and con sessions:
+in a fifth of the sessions (`--con 20`) every opponent plays `rules` and `bluff` in turns of
+20 to 100 hands.
+
+```bash
+cd rl
+.venv/bin/python train.py --self-play --start-from models/os1.pt \
+    --pool-anchor models/os1.txt,models/exploit-os1.txt,models/exploit-mix2.txt,models/exploit-sp.txt \
+    --pool-dir models/pool-os2 --opponents equity:4,rules:2,calling:1,random:1,bluff:2,rl:6 \
+    --players 2,2,2,2,2,3,4,6 --session 200 --switch 25 --con 20 \
+    --total-timesteps 12000000 --learning-rate 2e-4 --out models/os2
+```
+
+| Heads-up, bb/100 | os2 (built in) | os2, statistics off | os1 | os1, statistics off | mix2 |
+|---|---|---|---|---|---|
+| vs `bluff`, 20,000 hands | +786.6 ± 51.5 | +711.0 ± 48.7 | +112.2 ± 28.0 | +94.8 ± 28.6 | +168.9 ± 23.8 |
+| con every 50 hands: the bluffing hands (20,000 of 40,000) | +510.3 ± 41.5 | +641.7 ± 47.8 | +70.0 ± 23.9 | +99.2 ± 28.8 | +158.3 ± 24.3 |
+| con every 200 hands | +600.4 ± 45.0 | +652.5 ± 47.7 | +99.9 ± 25.8 | +87.6 ± 28.8 | +162.2 ± 24.3 |
+| con every 1000 hands | +710.6 ± 49.8 | +639.0 ± 47.9 | +105.3 ± 26.8 | +123.8 ± 29.0 | +170.6 ± 23.9 |
+| vs os1, 50,000 hands | +12.6 ± 24.9 | | | | |
+| vs mix2, 50,000 hands | +174.9 ± 11.8 | | +58.4 ± 14.0 | | |
+| vs lg1, 50,000 hands | +190.0 ± 25.2 | | +99.7 ± 29.5 | | +64.3 ± 21.1 |
+| vs equity, 30,000 hands | +45.8 ± 11.7 | | +40.9 ± 10.2 | | +46.2 ± 10.6 |
+| vs rules, 30,000 hands | +44.6 ± 7.8 | | +46.0 ± 8.6 | | +44.1 ± 7.1 |
+| vs calling, 10,000 hands | +2458.4 ± 133.1 | | +2372.0 ± 129.1 | | +2293.9 ± 123.8 |
+| vs random, 10,000 hands | +999.6 ± 78.1 | | +662.3 ± 62.0 | | +784.3 ± 74.6 |
+| vs the exploiter of mix2, 20,000 hands | +1703.1 ± 59.7 | | +1723.4 ± 69.3 | | -628 ± 20 |
+| vs the exploiter of sp, 20,000 hands | +2762.3 ± 79.7 | | +2690.2 ± 83.0 | | -347.1 ± 43.5 |
+| vs the exploiter of os1 (20,000 hands; for os1: 50,000) | -55.0 ± 31.4 | | -112.3 ± 22.7 | | |
+| what its own exploiter wins from it, 50,000 hands | -80.3 ± 14.6 (loses) | | 112 ± 23 | | 628 ± 20 |
+| `rules`, then the mix2 exploiter: hands 2001-4000 | +1631.4 ± 183.0 | | +1674.4 ± 214.3 | | -576.9 ± 87.2 |
+| the mix2 exploiter, then `rules`: hands 2001-4000 | +29.2 ± 36.2 | | +23.1 ± 38.8 | | +47.0 ± 28.1 |
+
+Four players (os2, equity, rules, calling; 10,000 hands): os2 +2141, equity +318,
+rules +189, calling -2647.
+
+- Against the con os2 wins five to seven times what os1 did: it no longer believes a tight
+  player's bets just because the player was tight.
+- Nothing else got worse: it ties os1, beats mix2 and lg1 by more than os1 did, and wins
+  more from `random`, which os1 had been weaker at.
+- A fresh exploiter trained against os2 (same as for os1: 2 million decisions, heads-up)
+  found nothing: it loses 80 bb/100. That says no simple counter-strategy is easy to learn,
+  not that none exists: the exploiter trained against os1 still wins 55 from os2 (112 from
+  os1), so a longer or cleverer search would likely find something.
+- It can still be fooled a little: with a con who switches every 50 hands, os2 wins more
+  with its statistics switched off (+642 against +510). Its memory (0.99 per hand) is slow
+  next to a con who changes that often.
+
+What is still not known: how it does against people, and against a player who plans over
+many hands more cleverly than switching on a timer. The exploiters here are fixed networks
+that cannot plan over many hands.
 
 ## Test
 ```bash
@@ -543,6 +613,8 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
 - opponent statistics: a maniac told from a rock, blinds and timeouts not counted, a change
   of style noticed, the main opponent picked from the state, 37-input models still playing,
   training sessions that keep their opponents, and a match seat that switches style
+- the con (`bluff`): the same preflop moves as `rules`, bets and bluff raises after the flop,
+  a match seat that switches back and forth (`--every`), and training sessions of cons
 - equity: known all-in odds (AA 85%, 72o 35%), split pots and kickers, the nuts, opponent
   ranges, the preflop table, and `evaluate_fast` agreeing with `evaluate_best` on 100,000
   random hands

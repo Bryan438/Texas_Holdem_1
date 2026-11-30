@@ -44,9 +44,19 @@ void rl_env::start_hand(){
       draw_opponents();
       session_left = options.session_hands / 2 + (int)(rng() % (options.session_hands + 1));
       switch_at = (int)(rng() % 100) < options.switch_percent ? session_left / 2 : -1;
+      con_turn = (int)(rng() % 100) < options.con_percent ? 20 + (int)(rng() % 81) : 0;
+      if(con_turn > 0) switch_at = -1;
     }
     else if(session_left == switch_at){
       draw_opponents();
+    }
+    if(con_turn > 0){
+      // Counted from the end of the session; which turn comes first does not matter.
+      bot_style now = (session_left / con_turn) % 2 ? bot_style::BLUFF : bot_style::RULES;
+      for(int i = 1; i < options.players; i++){
+        styles[i] = now;
+        models[i] = nullptr;
+      }
     }
     session_left--;
   }

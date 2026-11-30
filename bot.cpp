@@ -12,6 +12,7 @@ bool parse_bot_style(const std::string& name, bot_style& out){
   else if(name == "rules") out = bot_style::RULES;
   else if(name == "equity") out = bot_style::EQUITY;
   else if(name == "rl") out = bot_style::RL;
+  else if(name == "bluff") out = bot_style::BLUFF;
   else return false;
   return true;
 }
@@ -23,12 +24,13 @@ const char* bot_style_name(bot_style style){
     case bot_style::RULES: return "rules";
     case bot_style::EQUITY: return "equity";
     case bot_style::RL: return "rl";
+    case bot_style::BLUFF: return "bluff";
   }
   return "?";
 }
 
 const char* bot_style_list(){
-  return "random, calling, rules, equity, rl";
+  return "random, calling, rules, equity, rl, bluff";
 }
 
 json bot_move::to_message() const{
@@ -347,6 +349,20 @@ bot_move decide_postflop(const bot_view& v, std::mt19937& rng){
   return check_or_fold(v);
 }
 
+// After the flop, the con plays its cards as if they were all good. Its bets
+// are the sizes "rules" bets for value, so the size gives nothing away.
+bot_move decide_bluff_postflop(const bot_view& v, std::mt19937& rng){
+  hand_read hand = read_hand(v.hole, v.board);
+  bool good = hand.strength == hand_strength::MONSTER || hand.strength == hand_strength::STRONG;
+  if(v.to_call == 0){
+    return bet(v, hand.strength == hand_strength::MONSTER ? v.pot * 2 / 3 : v.pot / 2);
+  }
+  if(good || chance(rng, 40)) return raise_to(v, 3 * v.current_bet);
+  // Bet into without much: a bluff raise above; otherwise hold on with
+  // something, give up with nothing.
+  return hand.strength == hand_strength::AIR ? fold() : check_or_call(v);
+}
+
 bot_move decide_equity(const bot_view& v, std::mt19937& rng){
   int opponents = std::max(1, v.opponents);
   // Facing a bet after the flop, assume the bettor holds something, and
@@ -407,6 +423,10 @@ bot_move decide(const json& state, bot_style style, std::mt19937& rng, const rl_
     case bot_style::EQUITY:
       if(v.hole.size() != 2) return check_or_fold(v);
       return decide_equity(v, rng);
+    case bot_style::BLUFF:
+      if(v.hole.size() != 2) return check_or_fold(v);
+      if(v.board.empty()) return decide_preflop(v);
+      return decide_bluff_postflop(v, rng);
     case bot_style::RL:{
       const rl_model* model = chosen ? chosen : rl_current_model();
       if(v.hole.size() != 2 || model == nullptr) return check_or_fold(v);

@@ -26,6 +26,10 @@ static void usage(const char* program){
          "hands, keeping its name (rules/calling: rules, then a calling station).\n"
          "The hands after the switch are also scored on their own.\n"
          "  --switch N     hand from which STYLE/LATER seats play LATER\n"
+         "  --every N      STYLE/LATER seats change back and forth every N hands:\n"
+         "                 STYLE for N hands, LATER for N, STYLE again... (rules/bluff:\n"
+         "                 tight to look tight, then bluffing); the LATER hands are\n"
+         "                 scored on their own\n"
          "  --no-reads     rl seats do not keep statistics on the others\n\n"
          "Example: %s --hands 5000 rules calling random\n",
          program, bot_style_list(), program, program);
@@ -57,7 +61,7 @@ int main(int argc, char* argv[]){
     else if(arg == "--no-reads"){
       options.track_opponents = false;
     }
-    else if((arg == "--hands" || arg == "--chips" || arg == "--seed" || arg == "--switch") && has_value){
+    else if((arg == "--hands" || arg == "--chips" || arg == "--seed" || arg == "--switch" || arg == "--every") && has_value){
       if(!read_number(argv[++i], number)){
         printf("%s needs a positive whole number, not \"%s\"\n", arg.c_str(), argv[i]);
         return 1;
@@ -65,6 +69,10 @@ int main(int argc, char* argv[]){
       if(arg == "--hands") options.hands = number;
       else if(arg == "--chips") options.chips = number;
       else if(arg == "--switch") options.switch_after = number;
+      else if(arg == "--every"){
+        options.switch_after = number;
+        options.switch_back = true;
+      }
       else options.seed = number;
     }
     else if(arg == "--history" && has_value){
@@ -120,7 +128,7 @@ int main(int argc, char* argv[]){
   }
 
   if(switching != (options.switch_after > 0)){
-    printf("A seat written STYLE/LATER and --switch N go together. See --help.\n");
+    printf("A seat written STYLE/LATER and --switch N (or --every N) go together. See --help.\n");
     return 1;
   }
   for(bot_style style : later){
@@ -151,6 +159,7 @@ int main(int argc, char* argv[]){
     }
     after.hands = 0;
     for(size_t h = options.switch_after; h < result.records.size(); h++){
+      if(!plays_later(options, (int)h)) continue;
       for(const json& p : result.records[h]["players"]){
         int net = p.value("net", 0);
         match_seat& seat = after.seats[p.value("seat", 0)];
@@ -159,7 +168,11 @@ int main(int argc, char* argv[]){
       }
       after.hands++;
     }
-    printf("\nAfter the switch (hands %d to %d):\n", options.switch_after + 1, result.hands);
+    if(options.switch_back){
+      printf("\nWhile playing LATER (%d hands: %d to %d, %d to %d, ...):\n", after.hands, options.switch_after + 1,
+             2 * options.switch_after, 3 * options.switch_after + 1, 4 * options.switch_after);
+    }
+    else printf("\nAfter the switch (hands %d to %d):\n", options.switch_after + 1, result.hands);
     for(const match_seat& seat : after.seats){
       printf("%-20s %+8lld %+10.1f %9.1f\n", seat.name.c_str(), seat.net, bb_per_100(seat, after),
              bb_per_100_margin(seat, after));
