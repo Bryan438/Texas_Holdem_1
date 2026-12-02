@@ -8,7 +8,7 @@ SRCS = $(CORE) lobby.cpp transport.cpp websocket.cpp
 OBJS = $(SRCS:.cpp=.o)
 HEADERS = $(wildcard *.h)
 
-all: thserver thstats thbot thmatch thenv
+all: thserver thstats thbot thmatch thenv thdecide
 
 # The server plays the bots that a page adds, so it carries the bot code too.
 thserver: controller.o $(OBJS) $(BOT:.cpp=.o)
@@ -30,9 +30,13 @@ thmatch: thmatch.o match.o $(BOT:.cpp=.o) stats.o $(CORE:.cpp=.o)
 thenv: thenv.o rl_env.o $(BOT:.cpp=.o) $(CORE:.cpp=.o)
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
+# A bot as a filter (state in, move out) for playing it elsewhere: rl/slumbot.py.
+thdecide: thdecide.o $(BOT:.cpp=.o) card.o hand_evaluator.o
+	$(CXX) $(CXXFLAGS) -o $@ $^
+
 # json.hpp is large: only these depend on it.
 JSON_OBJS = table.o lobby.o stats.o thstats.o bot.o match.o thbot.o thmatch.o \
-            rl_policy.o rl_model_data.o rl_env.o thenv.o opponent_stats.o
+            rl_policy.o rl_model_data.o rl_env.o thenv.o opponent_stats.o thdecide.o
 $(JSON_OBJS): %.o: %.cpp $(HEADERS) third_party/json.hpp
 	$(CXX) $(CXXFLAGS) -c $<
 
@@ -56,6 +60,6 @@ test-web:
 	node --test web/tests/*.test.js
 
 clean:
-	rm -f *.o thserver thstats thbot thmatch thenv tests/run_tests
+	rm -f *.o thserver thstats thbot thmatch thenv thdecide tests/run_tests
 
 .PHONY: all test test-web clean

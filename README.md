@@ -38,7 +38,7 @@ flowchart TD
 
 ## Build & Run
 ```bash
-make                      # builds ./thserver, ./thstats, ./thbot, ./thmatch and ./thenv
+make                      # builds ./thserver, ./thstats, ./thbot, ./thmatch, ./thenv and ./thdecide
 ./thserver                # port 4000, 5 min per turn, 200 chips, blinds 1/2; type s to start each hand
                           # then open http://localhost:8080 to play in a browser
 ./thserver --web-port 9000          # browsers on another port (0 = no web client)
@@ -552,6 +552,55 @@ rules +189, calling -2647.
 What is still not known: how it does against people, and against a player who plans over
 many hands more cleverly than switching on a timer. The exploiters here are fixed networks
 that cannot plan over many hands.
+
+#### Against Slumbot
+
+Every number above comes from bots made here. [Slumbot](https://slumbot.com) is one of the
+strongest heads-up bots there is, and it offers an API for testing other bots against it
+(heads-up, blinds 50/100, 200 big blinds every hand, no account needed). `rl/slumbot.py`
+plays through it: Slumbot deals, the script turns each spot into the state message our
+server would send, and `thdecide` (a bot as a filter: a state in, a move out, hand summaries
+remembered) answers. Every hand goes to a log, a run carries on where it stopped, and hands
+that end in a fold are checked against Slumbot's own count (all agreed).
+
+```bash
+make thdecide
+cd rl && python3 slumbot.py --hands 2000 --log models/slumbot/os2.jsonl
+python3 slumbot.py --hands 2000 --style equity --log models/slumbot/equity.jsonl
+python3 slumbot.py --summary models/slumbot/os2.jsonl
+```
+
+2,000 hands each (about 1 hand every 3 seconds), bb/100 with 95% interval:
+
+| Bot | Against Slumbot |
+|---|---|
+| os2 (built in) | -131.9 ± 95.8 |
+| os2, statistics off | -223.4 ± 129.8 |
+| `equity` | -36.6 ± 36.5 |
+
+Where os2 loses (2,000 hands):
+
+| How the hand ended | Hands | bb |
+|---|---|---|
+| Slumbot folded | 1112 | +4797 |
+| os2 folded | 325 | -2029 |
+| showdown: Slumbot bet last, os2 called | 218 | -3081 |
+| showdown: os2 bet last, Slumbot called | 332 | -2318 |
+| showdown: checked down | 13 | -7 |
+
+- os2 loses after the flop, both ways: it calls Slumbot's bets with hands that lose, and its
+  own bets get called when Slumbot holds the better hand. It plays 95% of hands; against
+  Slumbot's min-raises (almost all of its preflop raises) calling wide is not the mistake.
+- What beats our bots does not beat Slumbot. `equity` and `rules` give up too easily, so os2
+  learned to bet a lot; Slumbot calls when it should. `equity`, which os2 beats by 46 at our
+  tables, loses far less here: it folds 55% of the time before the flop and only goes to a
+  showdown with good hands.
+- The statistics help: without them os2 moved all in 407 times (and lost 4,200 bb in 42
+  all-in pots); with them, having seen that Slumbot calls, 30 times.
+- Stacks of 200 big blinds are new to os2 (it trained at 100), which may cost something too.
+
+The next step for training is an opponent that calls and folds about as often as it should,
+so that betting a lot stops paying; every opponent so far could be beaten that way.
 
 ## Test
 ```bash
