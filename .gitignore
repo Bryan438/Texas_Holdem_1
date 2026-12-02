@@ -11,3 +11,4 @@ rl/models/
 __pycache__/
 *.tmp
 .venv/
+thdecide
