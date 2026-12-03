@@ -14,15 +14,38 @@ export function cardParts(code) {
 // Where a seat sits around the table, in percent of the width and height of
 // the ring the seats stand on. The viewer is at the bottom centre; the next seat to act is on
 // their left, so play goes clockwise as at a real table. `reach` is how far
-// from the centre (1 = on the seats' ring).
-export function seatPosition(seat, you, count, reach = 1) {
+// from the centre (1 = on the seats' ring). `shape`, when given, is the
+// ring's height over its width: on a phone's narrow oval equal angles crowd
+// the seats at its two ends, so then they are spaced equally along the edge.
+export function seatPosition(seat, you, count, reach = 1, shape = null) {
   const n = Math.max(1, count);
   const steps = (((seat - Math.max(0, you)) % n) + n) % n;
-  const angle = Math.PI / 2 + (steps * 2 * Math.PI) / n;
+  const angle = shape > 0 && n > 1 ? alongEdge(steps / n, shape)
+                                   : Math.PI / 2 + (steps * 2 * Math.PI) / n;
   return {
     x: 50 + 50 * reach * Math.cos(angle),
     y: 50 + 50 * reach * Math.sin(angle),
   };
+}
+
+// The angle on an oval (width 1, height `tall`) that lies `share` of the way
+// round its edge, starting at the bottom and going the way the seats go.
+function alongEdge(share, tall) {
+  const STEPS = 720;
+  const at = (angle) => ({ x: Math.cos(angle), y: tall * Math.sin(angle) });
+  const lengths = [0];
+  let before = at(Math.PI / 2);
+  for (let i = 1; i <= STEPS; i++) {
+    const now = at(Math.PI / 2 + (i * 2 * Math.PI) / STEPS);
+    lengths.push(lengths[i - 1] + Math.hypot(now.x - before.x, now.y - before.y));
+    before = now;
+  }
+  const goal = share * lengths[STEPS];
+  let i = 1;
+  while (i < STEPS && lengths[i] < goal) i++;
+  const piece = lengths[i] - lengths[i - 1];
+  const part = piece > 0 ? (goal - lengths[i - 1]) / piece : 0;
+  return Math.PI / 2 + ((i - 1 + part) * 2 * Math.PI) / STEPS;
 }
 
 // Where a seat's bet lies on the felt: just outside the seat's box, on the

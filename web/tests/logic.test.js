@@ -36,6 +36,42 @@ test('the viewer sits at the bottom and play goes clockwise', () => {
   assert.equal(places.size, 12);
 });
 
+test('on a phone the seats are spaced evenly round the edge', () => {
+  const tall = 1.6;
+  // In pixels, for a ring 100 wide and 160 high.
+  const places = [];
+  for (let seat = 0; seat < 12; seat++) {
+    const p = seatPosition(seat, 3, 12, 1, tall);
+    places.push({ x: p.x, y: p.y * tall });
+  }
+  // The viewer stays at the bottom centre, the seat across at the top, and the
+  // next to act on their left.
+  assert.ok(Math.abs(places[3].x - 50) < 1e-6 && places[3].y > 159);
+  assert.ok(Math.abs(places[9].x - 50) < 1e-6 && places[9].y < 1);
+  assert.ok(places[4].x < 50);
+  // Neighbours are about as far apart all the way round.
+  const gaps = places.map((p, i) => Math.hypot(p.x - places[(i + 1) % 12].x, p.y - places[(i + 1) % 12].y));
+  assert.ok(Math.max(...gaps) / Math.min(...gaps) < 1.1);
+  // Equal angles would have bunched them at the ends.
+  const even = [];
+  for (let seat = 0; seat < 12; seat++) {
+    const p = seatPosition(seat, 3, 12);
+    even.push({ x: p.x, y: p.y * tall });
+  }
+  const evenGaps = even.map((p, i) => Math.hypot(p.x - even[(i + 1) % 12].x, p.y - even[(i + 1) % 12].y));
+  assert.ok(Math.max(...evenGaps) / Math.min(...evenGaps) > 1.3);
+  // A phone on its side: a wide oval, the same idea.
+  const wide = [];
+  for (let seat = 0; seat < 12; seat++) {
+    const p = seatPosition(seat, 3, 12, 1, 0.6);
+    wide.push({ x: p.x, y: p.y * 0.6 });
+  }
+  const wideGaps = wide.map((p, i) => Math.hypot(p.x - wide[(i + 1) % 12].x, p.y - wide[(i + 1) % 12].y));
+  assert.ok(Math.max(...wideGaps) / Math.min(...wideGaps) < 1.1);
+  // Given no shape (a wide screen) they are placed by equal angles, as before.
+  assert.deepEqual(seatPosition(5, 3, 12, 1, null), seatPosition(5, 3, 12));
+});
+
 test('a bet lies just inside its seat, toward the middle', () => {
   const middle = { x: 400, y: 200 }, box = { width: 120, height: 80 };
   // Seat at the bottom: straight up, past the box's top edge.
