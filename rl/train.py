@@ -82,6 +82,8 @@ class Args:
     """percent of sessions in which the opponents change style halfway"""
     con: int = 0
     """percent of sessions in which the opponents are cons: tight (rules) and bluffing (bluff) in turns"""
+    chips: str = "200"
+    """chips every seat starts a hand with (big blind 2: 200 is 100 big blinds); a list such as 200,400 is used in turn by the thenv processes"""
 
     # Algorithm specific arguments
     total_timesteps: int = 3000000
@@ -229,7 +231,7 @@ if __name__ == "__main__":
         # A new seed each time, or the tables would deal the same cards again.
         return PokerVecEnv(args.num_envs, args.num_procs, args.seed * 1000 + round_number, args.opponents,
                            args.players, args.opponent_model or None, pool_files, args.session, args.switch,
-                           args.con)
+                           args.con, args.chips)
 
     pool = Pool(args) if args.self_play else None
     if args.self_play and "rl" not in [part.split(":")[0] for part in args.opponents.split(",")]:

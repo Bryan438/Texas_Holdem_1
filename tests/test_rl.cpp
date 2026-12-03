@@ -516,3 +516,68 @@ TEST(rl_env_con_sessions_play_tight_then_bluff){
   }
   CHECK(runs[0] == runs[1]);            // and the same seed plays the same hands
 }
+
+// A state message for seat 0 on the flop, facing a bet from "Max" in seat 1.
+static json facing_max(std::vector<std::string> hole, std::vector<std::string> board, int pot, int bet){
+  json seats = json::array();
+  seats.push_back({{"seat", 0}, {"name", "me"}, {"status", "active"}, {"cards", hole}, {"stack", 190}});
+  seats.push_back({{"seat", 1}, {"name", "Max"}, {"status", "active"}, {"cards", nullptr}, {"stack", 190},
+                   {"bet", bet}});
+  json actions = {{"fold", true}, {"check", false}, {"call", bet}, {"raise", {{"min", 2 * bet}, {"max", 190}}}};
+  return {{"type", "state"}, {"stage", "flop"}, {"you", 0}, {"turn", 0}, {"pot", pot},
+          {"current_bet", bet}, {"blinds", {1, 2}}, {"board", board}, {"seats", seats}, {"actions", actions}};
+}
+
+TEST(bot_reader_calls_down_a_player_who_bets_all_the_time){
+  // Max raises and bets nearly every hand: his bets mean less.
+  opponent_tracker reads;
+  for(int i = 0; i < 40; i++){
+    reads.add_hand(hand_of({"Max", "me"}, {
+      {"preflop", "Max", "small_blind"}, {"preflop", "me", "big_blind"},
+      {"preflop", "Max", "raise"}, {"preflop", "me", "call"},
+      {"flop", "me", "check"}, {"flop", "Max", "bet"}, {"flop", "me", "fold"}}));
+  }
+  // A middle pair facing a pot-size bet: "equity" gives up, the reader calls
+  // Max (and still folds to a stranger, about whom it knows nothing).
+  json st = facing_max({"8h", "8d"}, {"Ks", "7c", "2d"}, 40, 20);
+  int equity_calls = 0, reader_calls = 0, stranger_calls = 0;
+  opponent_tracker nobody;
+  for(unsigned seed = 1; seed <= 10; seed++){
+    std::mt19937 a(seed), b(seed), c(seed);
+    equity_calls += decide(st, bot_style::EQUITY, a, nullptr, &reads).action == "call";
+    reader_calls += decide(st, bot_style::READER, b, nullptr, &reads).action == "call";
+    stranger_calls += decide(st, bot_style::READER, c, nullptr, &nobody).action == "call";
+  }
+  CHECK_EQ(equity_calls, 0);
+  CHECK_EQ(reader_calls, 10);
+  CHECK_EQ(stranger_calls, 0);
+  // Nothing at all still folds, maniac or not.
+  std::mt19937 rng(1);
+  CHECK(decide(facing_max({"4h", "3d"}, {"Ks", "Jc", "9d"}, 40, 20), bot_style::READER, rng, nullptr, &reads)
+          .action == "fold");
+}
+
+TEST(bot_lag_opens_most_hands_then_plays_by_the_cards){
+  // Heads-up in the small blind (1 more to call): it raises to 2.5 big blinds
+  // with a middling hand and still folds the very worst.
+  auto preflop = [](std::vector<std::string> hole, int pot, int current_bet, int to_call){
+    json seats = json::array();
+    seats.push_back({{"seat", 0}, {"status", "active"}, {"cards", hole}, {"stack", 199}});
+    seats.push_back({{"seat", 1}, {"status", "active"}, {"cards", nullptr}, {"stack", 198}});
+    json actions = {{"fold", true}, {"check", to_call == 0}, {"call", to_call},
+                    {"raise", {{"min", 2 * current_bet}, {"max", 199}}}};
+    return json{{"type", "state"}, {"stage", "preflop"}, {"you", 0}, {"turn", 0}, {"pot", pot},
+                {"current_bet", current_bet}, {"blinds", {1, 2}}, {"board", json::array()},
+                {"seats", seats}, {"actions", actions}};
+  };
+  std::mt19937 rng(1);
+  bot_move m = decide(preflop({"Kd", "5c"}, 3, 2, 1), bot_style::LAG, rng);
+  CHECK(m.action == "raise" && m.amount == 5);
+  CHECK(decide(preflop({"7d", "2c"}, 3, 2, 1), bot_style::LAG, rng).action == "fold");
+  // Facing a raise to 3 big blinds it calls a decent hand and re-raises aces.
+  CHECK(decide(preflop({"Qd", "9c"}, 8, 6, 4), bot_style::LAG, rng).action == "call");
+  m = decide(preflop({"As", "Ah"}, 8, 6, 4), bot_style::LAG, rng);
+  CHECK(m.action == "raise" && m.amount == 18);
+  // After the flop it is the reader: nothing facing a bet folds.
+  CHECK(decide(facing_max({"4h", "3d"}, {"Ks", "Jc", "9d"}, 40, 20), bot_style::LAG, rng).action == "fold");
+}

@@ -21,6 +21,12 @@ enum class bot_style{
   EQUITY,   // simulates the rest of the hand to estimate its chance of winning,
             // then compares that with the price of calling
   RL,       // a neural network trained by playing the other styles (see rl_policy.h)
+  READER,   // "equity" that reads its opponents: against a player who bets a lot,
+            // a bet says less, so it calls with more (needs opponent statistics;
+            // without them it plays exactly like "equity")
+  LAG,      // loose and aggressive before the flop (raises most hands, defends
+            // the big blind wide, as strong heads-up bots do), then plays like
+            // "reader" after it: raising a lot does not mean bluffing a lot
   BLUFF,    // a con: enters as few pots as "rules" does, so it looks tight, but
             // after the flop bets whatever it holds and often raises with nothing.
             // A test opponent (thmatch, training), not offered in the web page.
@@ -42,7 +48,7 @@ struct bot_move{
 // rl_current_model), so that different versions can sit at one table.
 // `opponents` is what this bot has learned about the others from earlier
 // hands (null: nothing; every opponent looks like an average player). Only
-// the RL style reads it.
+// the RL and READER styles read it.
 bot_move decide(const json& state, bot_style style, std::mt19937& rng, const rl_model* model = nullptr,
                 const opponent_tracker* opponents = nullptr);
 

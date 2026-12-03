@@ -3,6 +3,7 @@
 #include <set>
 #include "bot.h"
 #include "equity.h"
+#include "opponent_stats.h"
 #include "hand_evaluator.h"
 #include "rl_policy.h"
 
@@ -13,6 +14,8 @@ bool parse_bot_style(const std::string& name, bot_style& out){
   else if(name == "equity") out = bot_style::EQUITY;
   else if(name == "rl") out = bot_style::RL;
   else if(name == "bluff") out = bot_style::BLUFF;
+  else if(name == "reader") out = bot_style::READER;
+  else if(name == "lag") out = bot_style::LAG;
   else return false;
   return true;
 }
@@ -25,12 +28,14 @@ const char* bot_style_name(bot_style style){
     case bot_style::EQUITY: return "equity";
     case bot_style::RL: return "rl";
     case bot_style::BLUFF: return "bluff";
+    case bot_style::READER: return "reader";
+    case bot_style::LAG: return "lag";
   }
   return "?";
 }
 
 const char* bot_style_list(){
-  return "random, calling, rules, equity, rl, bluff";
+  return "random, calling, rules, equity, reader, lag, rl, bluff";
 }
 
 json bot_move::to_message() const{
@@ -363,14 +368,51 @@ bot_move decide_bluff_postflop(const bot_view& v, std::mt19937& rng){
   return hand.strength == hand_strength::AIR ? fold() : check_or_call(v);
 }
 
-bot_move decide_equity(const bot_view& v, std::mt19937& rng){
+// How much the bettor's bets mean, from what has been seen of them: 0 as the
+// equity bot assumes (bets mean a hand), 1 or 2 when they bet more than an
+// average player, so their range is taken one or two steps wider.
+int bettor_looseness(const bot_view& v, const opponent_tracker* reads){
+  if(reads == nullptr || v.in_hand.empty()) return 0;
+  const opponent_view* bettor = &v.in_hand[0];
+  for(const opponent_view& o : v.in_hand){
+    if(o.bet > bettor->bet) bettor = &o;
+  }
+  float seen[OPPONENT_FEATURES];
+  reads->describe(bettor->name, seen);
+  float aggression = seen[2];   // starts at an average player's 0.35
+  return aggression >= 0.6f ? 1 : 0;
+}
+
+// Before the flop the loose-aggressive bot plays most hands: it opens with a
+// raise to 2.5 big blinds, calls raises with anything decent at a fair price,
+// and re-raises its best hands. Thresholds are an average hand's share of the
+// pot (edge 1): heads-up that opens about 80% of hands.
+bot_move decide_lag_preflop(const bot_view& v){
+  int opponents = std::max(1, v.opponents);
+  double equity = preflop_equity(v.hole[0], v.hole[1], opponents);
+  double edge = equity * (opponents + 1);
+  double price = v.to_call == 0 ? 0 : (double)v.to_call / (v.pot + v.to_call);
+  int bb = v.big_blind;
+  if(v.current_bet <= bb){
+    if(edge >= 0.85 - 0.05 * (opponents - 1)) return raise_to(v, bb * 5 / 2);
+    return check_or_fold(v);
+  }
+  if(edge >= 1.25) return raise_to(v, 3 * v.current_bet);
+  if(edge >= 0.8 && equity >= price * 0.9) return check_or_call(v);
+  return check_or_fold(v);
+}
+
+bot_move decide_equity(const bot_view& v, std::mt19937& rng, const opponent_tracker* reads = nullptr){
   int opponents = std::max(1, v.opponents);
   // Facing a bet after the flop, assume the bettor holds something, and
-  // something good when the bet is half the pot or more.
+  // something good when the bet is half the pot or more. The reader widens
+  // that for a player who bets a lot.
   opponent_range range = opponent_range::ANY;
   if(!v.board.empty() && v.to_call > 0){
     int pot_before = std::max(1, v.pot - v.to_call);
-    range = 2 * v.to_call >= pot_before ? opponent_range::STRONG : opponent_range::CONNECTED;
+    int step = 2 * v.to_call >= pot_before ? 2 : 1;   // 2: STRONG, 1: CONNECTED, 0: ANY
+    step = std::max(0, step - bettor_looseness(v, reads));
+    range = step == 2 ? opponent_range::STRONG : step == 1 ? opponent_range::CONNECTED : opponent_range::ANY;
   }
   double equity = v.board.empty() ? preflop_equity(v.hole[0], v.hole[1], opponents)
                                   : estimate_equity(v.hole, v.board, opponents, 1000, rng, range);
@@ -423,6 +465,13 @@ bot_move decide(const json& state, bot_style style, std::mt19937& rng, const rl_
     case bot_style::EQUITY:
       if(v.hole.size() != 2) return check_or_fold(v);
       return decide_equity(v, rng);
+    case bot_style::READER:
+      if(v.hole.size() != 2) return check_or_fold(v);
+      return decide_equity(v, rng, opponents);
+    case bot_style::LAG:
+      if(v.hole.size() != 2) return check_or_fold(v);
+      if(v.board.empty()) return decide_lag_preflop(v);
+      return decide_equity(v, rng, opponents);
     case bot_style::BLUFF:
       if(v.hole.size() != 2) return check_or_fold(v);
       if(v.board.empty()) return decide_preflop(v);
