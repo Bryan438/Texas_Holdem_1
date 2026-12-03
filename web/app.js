@@ -50,9 +50,16 @@ const S = {
   bubbles: new Map(),          // name -> { text, until }: what they just said, over their seat
   drawn: null,                 // the state the table was last drawn from, for motion
   dealing: null,               // { hand, at }: cards of this hand are on their way
+  sheet: false,                // on a phone: the log/chat sheet is up
+  shape: null,                 // on a phone: the seats' ring, height over width, when last drawn
 };
 
 const t = (key, params) => translate(S.lang, key, params);
+
+// A phone (or a phone on its side): the log and chat are a sheet that slides
+// up when asked for, instead of a column beside the table. Same test as the CSS.
+const compact = window.matchMedia('(max-width: 860px), (max-height: 500px)');
+const chatInSight = () => S.side === 'chat' && (!compact.matches || S.sheet);
 
 // Build an element. Text always goes in as text, never as HTML: names come
 // from other players.
@@ -205,7 +212,7 @@ function onMessage(m) {
   else if (m.type === 'chat') {
     S.chat.push(m);
     if (S.chat.length > 200) S.chat.splice(0, S.chat.length - 200);
-    if (m.name !== myOwnName() && S.side !== 'chat') S.unread++;
+    if (m.name !== myOwnName() && !chatInSight()) S.unread++;
     S.bubbles.set(m.name, { text: chatWords(m), until: Date.now() + 5000 });
     renderChat();
     popBubble(m.name);
@@ -237,6 +244,7 @@ function onMessage(m) {
     S.chat = [];
     S.unread = 0;
     S.bubbles.clear();
+    closeSheet();
     S.wasOver = false;
     S.joinError = m.reason === 'closed' ? (m.by === S.wantName ? null   // we closed it ourselves
                                            : { text: m.by ? t('left.closed.by', { by: m.by }) : t('left.closed') })
@@ -303,12 +311,20 @@ function renderStatic() {
   $('new-game').textContent = t('manage.new');
   $('leave').textContent = t('manage.leave');
   $('close-table').textContent = t('manage.close');
+  $('side-open-label').textContent = t('side.chat');
+  $('more').setAttribute('aria-label', t('more.label'));
+  $('more').title = t('more.label');
+  $('side-close').textContent = t('sheet.done');
   renderConnection();
 }
 
 function renderScreen() {
   $('join').hidden = S.joined;
   $('game').hidden = !S.joined;
+  // At a table a phone shows one screen that does not scroll.
+  document.body.classList.toggle('seated', S.joined);
+  $('side-open').hidden = !S.joined;
+  $('more').hidden = !S.joined;
   if (!S.joined) {
     $('manage').hidden = true;
     $('meta').textContent = '';   // no table: nothing to say about one
@@ -485,8 +501,12 @@ function renderSeats(st) {
   const live = st.stage !== 'waiting';
   const winners = live ? [] : (st.result || []).map((r) => r.seat);
   const nodes = [];
+  // On a phone the seats are spaced along the edge of the ring, for its
+  // shape, so the ones at the ends do not crowd.
+  const ring = $('seats');
+  S.shape = compact.matches && ring.clientWidth > 0 ? ring.clientHeight / ring.clientWidth : null;
   for (const seat of st.seats) {
-    const at = seatPosition(seat.seat, st.you, st.seats.length);
+    const at = seatPosition(seat.seat, st.you, st.seats.length, 1, S.shape);
     const mine = seat.seat === st.you;
     // Disconnected in the middle of a hand: still holding cards, for a while.
     const away = live && seat.reconnect_in != null;
@@ -926,15 +946,34 @@ const chatWords = (m) => (m.phrase && hasString('en', 'phrase.' + m.phrase) ? t(
 // The side panel shows the hand log or the chat; the chat tab counts what came in unseen.
 function renderSide() {
   const chat = S.side === 'chat';
-  if (chat) S.unread = 0;
+  if (chatInSight()) S.unread = 0;
   $('log').hidden = chat;
   $('chat').hidden = !chat;
   $('tab-log').classList.toggle('on', !chat);
   $('tab-chat').classList.toggle('on', chat);
   $('tab-log').setAttribute('aria-selected', String(!chat));
   $('tab-chat').setAttribute('aria-selected', String(chat));
-  $('unread').hidden = S.unread === 0;
-  $('unread').textContent = S.unread > 99 ? '99+' : String(S.unread);
+  const count = S.unread > 99 ? '99+' : String(S.unread);
+  for (const badge of [$('unread'), $('side-unread')]) {
+    badge.hidden = S.unread === 0;
+    badge.textContent = count;
+  }
+}
+
+function openSheet(which) {
+  S.sheet = true;
+  document.body.classList.add('sheet-open');
+  showSide(which);
+}
+
+function closeSheet() {
+  if (!S.sheet) return;
+  S.sheet = false;
+  document.body.classList.remove('sheet-open');
+  if (document.activeElement && $('game').querySelector('.side').contains(document.activeElement)) {
+    document.activeElement.blur();   // put the phone's keyboard away too
+  }
+  renderSide();
 }
 
 function showSide(which) {
@@ -1020,9 +1059,24 @@ function openSeatMenu(name, anchor) {
     onclick: () => { closeMenu(); const now = find(); if (now) run(now); } }, label);
   const kick = (now) => confirmThen(t('confirm.kick', { name }), t('kick.label', { name }),
                                     () => { const still = find(); if (still) send({ type: 'kick', seat: still.seat }); });
-  const menu = el('div', { id: 'seat-menu', class: 'menu', role: 'menu', 'aria-label': t('seat.menu', { name }) },
+  showMenu(t('seat.menu', { name }), anchor,
     item(t(seat.muted ? 'menu.unmute' : 'menu.mute'), (now) => send({ type: 'mute', seat: now.seat, muted: !now.muted })),
     item(t('menu.remove'), kick, true));
+}
+
+// On a phone the bar's buttons (end, restart, leave, close) are in a menu:
+// each item presses the button it stands for.
+function openMoreMenu(anchor) {
+  closeMenu();
+  const items = [...$('manage').querySelectorAll('button')].filter((b) => !b.hidden).map((b) =>
+    el('button', { type: 'button', role: 'menuitem', class: b.classList.contains('destructive') ? 'danger' : '',
+                   onclick: () => { closeMenu(); b.click(); } }, b.textContent));
+  if (items.length > 0) showMenu(t('more.label'), anchor, ...items);
+}
+
+// A small menu by the button that opened it, below it if there is room.
+function showMenu(label, anchor, ...items) {
+  const menu = el('div', { id: 'seat-menu', class: 'menu', role: 'menu', 'aria-label': label }, ...items);
   document.body.append(menu);
   const at = anchor.getBoundingClientRect();
   const left = Math.min(at.left, window.innerWidth - menu.offsetWidth - 8);
@@ -1039,11 +1093,21 @@ function closeMenu() {
 
 document.addEventListener('pointerdown', (e) => {
   const menu = $('seat-menu');
-  if (menu && !menu.contains(e.target) && !e.target.closest('.more')) closeMenu();
+  if (menu && !menu.contains(e.target) && !e.target.closest('.more, .more-button')) closeMenu();
+  // A tap outside the sheet puts it away, as on iOS. Not while a dialog it
+  // opened (the last hand) is up.
+  if (S.sheet && !e.target.closest('.side, #side-open, dialog')) closeSheet();
 }, true);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeMenu(); closeSheet(); }
+});
 window.addEventListener('resize', closeMenu);
+// Turned from a phone layout to a wide one (or back): the panel is a column or a sheet.
+compact.addEventListener('change', () => { if (!compact.matches) closeSheet(); renderSide(); });
 
+$('side-open').addEventListener('click', () => (S.sheet ? closeSheet() : openSheet('chat')));
+$('side-close').addEventListener('click', closeSheet);
+$('more').addEventListener('click', (e) => ($('seat-menu') ? closeMenu() : openMoreMenu(e.currentTarget)));
 $('tab-log').addEventListener('click', () => showSide('log'));
 $('tab-chat').addEventListener('click', () => showSide('chat'));
 $('chat-form').addEventListener('submit', (e) => {
@@ -1266,7 +1330,14 @@ document.addEventListener('keydown', (e) => {
   else target.click();
 });
 
-window.addEventListener('resize', placeBets);
+window.addEventListener('resize', () => {
+  // Turned or resized enough to change the table's shape: place the seats again.
+  const ring = $('seats');
+  const shape = compact.matches && ring.clientWidth > 0 ? ring.clientHeight / ring.clientWidth : null;
+  const changed = (shape == null) !== (S.shape == null) || (shape != null && Math.abs(shape - S.shape) > 0.03);
+  if (S.joined && S.state && changed) renderSeats(S.state);
+  else placeBets();
+});
 
 $('name').value = remembered(localStorage, 'th.name') || '';
 renderAll();

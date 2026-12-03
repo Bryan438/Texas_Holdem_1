@@ -901,53 +901,143 @@ select {
 
 /* ---------------------------------------------------------------- small screens */
 
-@media (max-width: 860px) {
-  .game { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 300px; }   /* the phrase row scrolls, never widens the page */
-  .side { border-left: 0; border-top: 0.5px solid var(--line); }
-  .play { padding: 10px 10px 8px; gap: 10px; }
-  .table { aspect-ratio: 4 / 5; max-height: none; min-height: 440px; }
-  .ring, .felt { inset: 46px 46px; }
-  .felt { border-width: 9px; }
+/* Only on a phone: the chat button and the ••• menu in the bar, Done in the sheet. */
+.side-open, .more-button, .side-close { display: none; }
+
+/* A phone, upright or on its side (the same test is in app.js). At a table
+   the page is one screen that does not scroll: the bar, the table, your
+   buttons. The hand log and the chat slide up from the bottom when asked for. */
+@media (max-width: 860px), (max-height: 500px) {
+  body.seated { height: 100vh; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+  button { touch-action: manipulation; }          /* no wait for a double tap */
+  input, select { font-size: 16px; }              /* any smaller and iOS zooms in */
+
+  /* The bar: one line. The table's name, the connection dot, Chat, •••, 中文. */
+  body.seated .bar { flex-wrap: nowrap; gap: 8px; padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; }
+  body.seated .bar h1 { display: none; }
+  body.seated .meta { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                      color: var(--text); font-size: 14px; font-weight: 600; }
+  #manage { display: none; }
+  .conn { margin-left: 0; font-size: 0; gap: 0; }   /* the dot alone */
+  .bar .side-open, .bar .more-button {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    height: 30px; border-radius: 999px; background: var(--fill); color: var(--text);
+    font-size: 13px; font-weight: 600; padding: 0 12px;
+  }
+  .bar .more-button { width: 34px; padding: 0; font-size: 10px; letter-spacing: 1px; }
+  .side-open .unread { margin-left: 5px; }
+
+  /* The table takes what is left above your buttons. */
+  .game { display: flex; flex-direction: column; }
+  .play { flex: 1; min-height: 0; padding: 6px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); gap: 8px; }
+  .table { flex: 1 1 0; min-height: 0; aspect-ratio: auto; max-height: none; }
+  .ring { inset: 46px 38px 54px; }
+  .felt { inset: 46px 38px 54px; border-width: 9px; }
   .felt::after { inset: 14px; }
-  .seat { width: 90px; gap: 3px; }
-  .seat .plate { flex-direction: column; gap: 0; padding: 5px 4px 6px; border-radius: 14px; }
-  /* Badges and the remove mark go up by the cards, off the short plate's words */
-  .seat .plate { position: static; -webkit-backdrop-filter: none; backdrop-filter: none; }   /* a blur would hold them in */
-  .badges { top: -6px; right: -12px; }
-  .badge.host { font-size: 0; padding: 0; }                       /* a star, not the word */
+  .center { gap: 8px; }
+
+  /* Seats: two short lines under the cards. Badges and the remove mark sit by
+     the cards, off the words; a blur would hold them inside the plate. */
+  .seat { width: 80px; gap: 2px; }
+  .seat .plate { flex-direction: column; gap: 0; padding: 4px 4px 5px; border-radius: 12px;
+                 position: static; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .badges { top: -6px; right: -10px; }
+  .badge.host { font-size: 0; padding: 0; }
   .badge.host::before { content: "★"; font-size: 11px; }
-  .remove { top: -6px; left: -4px; }
-  /* The connection shows as its dot alone, so the bar keeps to two lines */
-  .conn { font-size: 0; gap: 0; }
+  .remove { top: -6px; left: -6px; }
   .seat .avatar { display: none; }
-  .seat .who { text-align: center; width: 100%; }
-  .seat .name { font-size: 13px; }
-  .seat .cards { height: 34px; }
-  .card.small { width: 24px; height: 34px; border-radius: 4px; }
-  .card.small .rank { font-size: 12px; }
-  .card.small .suit { font-size: 10px; }
-  .card { width: 36px; height: 51px; border-radius: 6px; }
-  .card .rank { font-size: 17px; }
-  .card .suit { font-size: 14px; }
-  .board { gap: 4px; }
-  .board .card { width: 32px; height: 45px; border-radius: 5px; }
-  .board .card .rank { font-size: 15px; }
-  .board .card .suit { font-size: 12px; }
-  .bet:not(.flying) { display: none; }
-  .betline { display: block; }
-  .card.large { width: 50px; height: 70px; border-radius: 8px; }
-  .card.large .rank { font-size: 22px; }
-  .card.large .suit { font-size: 19px; }
-  .dock { flex-direction: column; align-items: stretch; border-radius: 20px; padding: 12px; }
-  .mine { justify-content: center; }
-  .keys { display: none; }
-  .segmented { flex: 1 1 100%; }
-  .segmented button { flex: 1; }
-  .bar { gap: 6px 8px; padding: 8px 12px; }
-  .say { max-width: 140px; font-size: 13px; }
+  .seat .who { text-align: center; width: 100%; line-height: 1.2; }
+  .seat .name { font-size: 12px; }
+  .seat .stack { font-size: 12px; }
+  .seat .status, .seat .timer, .betline { font-size: 11px; min-height: 0; }
   .tag { display: none; }
+  .seat .cards { height: 30px; gap: 2px; }
+  .card.small { width: 22px; height: 30px; border-radius: 4px; }
+  .card.small .rank { font-size: 12px; }
+  .card.small .suit { font-size: 9px; margin-top: 0; }
+  /* Your own cards are the big ones: they are not drawn again below. */
+  .seat.me { width: 96px; }
+  .seat.me .cards { height: 48px; gap: 4px; }
+  .seat.me .card.small { width: 35px; height: 48px; border-radius: 6px; }
+  .seat.me .card.small .rank { font-size: 18px; }
+  .seat.me .card.small .suit { font-size: 14px; margin-top: 1px; }
+  .board { gap: 4px; }
+  .board .card { width: 34px; height: 48px; border-radius: 5px; }
+  .board .card .rank { font-size: 16px; }
+  .board .card .suit { font-size: 13px; margin-top: 1px; }
+  .bet:not(.flying) { display: none; }   /* the bet is written in the seat */
+  .betline { display: block; }
+  .say { max-width: 130px; font-size: 13px; }
+
+  /* Your buttons: one row to act, the bet size under it. */
+  .dock { flex: none; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px; border-radius: 18px; min-height: 0; }
+  .mine { justify-content: center; }
+  .mine .cards { display: none; }
+  .mine:not(:has(.made)) { display: none; }
+  .mine .made { max-width: none; }
+  .actions { gap: 8px; }
+  .actions .status-line { font-size: 14px; text-align: center; }
+  .actions .status-line.yours { display: none; }   /* your seat glows and counts down */
+  .buttons { flex-wrap: nowrap; gap: 8px; }
+  .buttons button { flex: 1 1 0; min-width: 0; padding: 11px 6px; font-size: 16px; border-radius: 12px;
+                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .raise-row { gap: 6px 10px; flex-wrap: wrap; }
+  .raise-row .label { display: none; }
+  .raise-row input[type="number"] { width: 76px; padding: 5px 6px; }
+  .raise-row input[type="range"] { flex: 1 1 0; min-width: 0; }
+  .segmented { flex: 1 1 100%; }
+  .segmented button { flex: 1; padding: 5px 0; }
+  .keys { display: none; }
+  .notice:empty { display: none; }
+  .vote { flex-wrap: wrap; }
+
+  /* The hand log and the chat: a sheet from the bottom, over the table. */
+  .side {
+    position: fixed; z-index: 25; left: 0; right: 0; bottom: 0;
+    height: min(70vh, 560px); height: min(70dvh, 560px);
+    border-left: 0; border-radius: 16px 16px 0 0;
+    box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.25);
+    padding-bottom: env(safe-area-inset-bottom);
+    transform: translateY(105%); visibility: hidden;
+    transition: transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.32s;
+  }
+  body.sheet-open .side { transform: none; visibility: visible; transition-delay: 0s; }
+  body.sheet-open::after { content: ""; position: fixed; inset: 0; z-index: 24; background: rgba(0, 0, 0, 0.3); }
+  .side-head { padding: 12px 14px 8px; }
+  .side-head .side-close { display: inline-flex; margin-left: auto; color: var(--accent); font-weight: 600; }
+  #summary-button { margin-left: auto; }
+  #summary-button + .side-close { margin-left: 0; }
+
+  /* The lobby */
   .join { padding-top: 24px; }
   .card-panel h2 { font-size: 30px; }
+}
+
+/* A phone on its side: the table on the left, your buttons on the right. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .play { display: grid; grid-template-columns: minmax(0, 1fr) 250px; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px 10px; }
+  .vote { grid-column: 1 / -1; }
+  .table { grid-column: 1; grid-row: 2 / 4; }
+  .dock { grid-column: 2; grid-row: 2; align-self: end; }
+  .notice { grid-column: 2; grid-row: 3; }
+  .buttons { flex-wrap: wrap; }
+  .buttons button.primary { flex-basis: 100%; }   /* the column is narrow: raise gets its own row */
+  .ring, .felt { inset: 34px 44px 40px; }
+  .seat { width: 68px; }
+  .seat .plate { padding: 2px 3px 3px; }
+  .seat .name, .seat .stack { font-size: 11px; }
+  .seat .cards { height: 24px; }
+  .card.small { width: 18px; height: 24px; }
+  .card.small .rank { font-size: 10px; }
+  .card.small .suit { font-size: 8px; }
+  .seat.me { width: 84px; }
+  .seat.me .cards { height: 38px; }
+  .seat.me .card.small { width: 28px; height: 38px; }
+  .seat.me .card.small .rank { font-size: 15px; }
+  .seat.me .card.small .suit { font-size: 11px; }
+  .board .card { width: 30px; height: 42px; }
+  .side { left: auto; width: min(380px, 60vw); height: 100vh; height: 100dvh; border-radius: 16px 0 0 16px;
+          transform: translateX(105%); }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -19,6 +19,11 @@
       <button id="close-table" class="quiet destructive" type="button" hidden></button>
     </span>
     <span id="conn" class="conn" role="status"></span>
+    <!-- On a phone: the chat and log slide up from the bottom, and the buttons
+         above go into a menu, so the table, the cards and your buttons fit on
+         one screen. -->
+    <button id="side-open" class="side-open" type="button" hidden><span id="side-open-label"></span><span id="side-unread" class="unread" hidden></span></button>
+    <button id="more" class="more-button" type="button" aria-haspopup="menu" hidden>•••</button>
     <button id="lang" class="quiet" type="button"></button>
   </header>
 
@@ -58,6 +63,7 @@
           <button id="tab-chat" type="button" role="tab" aria-selected="false" aria-controls="chat"><span id="tab-chat-label"></span><span id="unread" class="unread" hidden></span></button>
         </div>
         <button id="summary-button" class="quiet" type="button" hidden></button>
+        <button id="side-close" class="quiet side-close" type="button"></button>
       </div>
       <ol id="log" class="log" role="tabpanel"></ol>
       <section id="chat" class="chat" role="tabpanel" hidden>
