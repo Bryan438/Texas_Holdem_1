@@ -277,6 +277,14 @@ Styles (`bot.cpp`):
   exactly the hands `rules` plays, so it looks just as tight; after the flop it bets whatever
   it holds (at the sizes `rules` bets for value) and raises a bet four times in ten with
   nothing. See [A con](#a-con-tight-then-bluffing).
+- `reader` - a test opponent, not offered in the web page: `equity` that reads the bettor.
+  Facing a bet after the flop, if the bettor's statistics say they bet and raise a lot
+  (aggression 0.6 or more), it widens their range one step (strong -> connected -> anything),
+  so it calls them down lighter.
+- `lag` - a test opponent, not offered in the web page: loose and aggressive before the flop,
+  as strong heads-up bots are (it raises about 80% of hands to 2.5 big blinds and defends
+  wide), then `reader` after the flop: raising a lot here does not mean bluffing a lot.
+  See [os3](#os3-an-opponent-that-calls-and-folds-about-right).
 - `rl` - a small neural network that learned by playing the styles above and itself;
   nobody wrote its rules. It keeps statistics on each opponent and plays them differently.
   See [A bot that learns](#a-bot-that-learns).
@@ -326,8 +334,10 @@ decisions against the other styles and was nudged towards the choices that won c
   in the rest, and talks to the Python trainer over a pipe. The reward is the big blinds won
   when a hand ends. The first network (mix2) took 6 million decisions in two runs (below),
   about fifteen minutes on a laptop; os1 trained 12 million more with opponent statistics,
-  and the one built in now (os2) 12 million more against cons, about 35 minutes each (see
-  [Opponent statistics](#opponent-statistics) and [A con](#a-con-tight-then-bluffing)).
+  os2 12 million more against cons, about 35 minutes each, and the one built in now (os3d)
+  went through four more rounds aimed at Slumbot (see
+  [Opponent statistics](#opponent-statistics), [A con](#a-con-tight-then-bluffing) and
+  [os3](#os3-an-opponent-that-calls-and-folds-about-right)).
 - **Playing**: the trained network is built into `thbot` and `thmatch`
   (`rl_model_data.cpp`); C++ runs it directly, so playing needs no Python.
 
@@ -514,7 +524,7 @@ cd rl
     --total-timesteps 12000000 --learning-rate 2e-4 --out models/os2
 ```
 
-| Heads-up, bb/100 | os2 (built in) | os2, statistics off | os1 | os1, statistics off | mix2 |
+| Heads-up, bb/100 | os2 | os2, statistics off | os1 | os1, statistics off | mix2 |
 |---|---|---|---|---|---|
 | vs `bluff`, 20,000 hands | +786.6 ± 51.5 | +711.0 ± 48.7 | +112.2 ± 28.0 | +94.8 ± 28.6 | +168.9 ± 23.8 |
 | con every 50 hands: the bluffing hands (20,000 of 40,000) | +510.3 ± 41.5 | +641.7 ± 47.8 | +70.0 ± 23.9 | +99.2 ± 28.8 | +158.3 ± 24.3 |
@@ -574,7 +584,7 @@ python3 slumbot.py --summary models/slumbot/os2.jsonl
 
 | Bot | Against Slumbot |
 |---|---|
-| os2 (built in) | -131.9 ± 95.8 |
+| os2 | -131.9 ± 95.8 |
 | os2, statistics off | -223.4 ± 129.8 |
 | `equity` | -36.6 ± 36.5 |
 
@@ -584,9 +594,9 @@ Where os2 loses (2,000 hands):
 |---|---|---|
 | Slumbot folded | 1112 | +4797 |
 | os2 folded | 325 | -2029 |
-| showdown: Slumbot bet last, os2 called | 218 | -3081 |
-| showdown: os2 bet last, Slumbot called | 332 | -2318 |
-| showdown: checked down | 13 | -7 |
+| showdown: Slumbot bet or raised last, os2 called | 228 | -3085 |
+| showdown: os2 bet or raised last, Slumbot called | 332 | -2318 |
+| showdown: nobody bet or raised | 3 | -3 |
 
 - os2 loses after the flop, both ways: it calls Slumbot's bets with hands that lose, and its
   own bets get called when Slumbot holds the better hand. It plays 95% of hands; against
@@ -599,8 +609,90 @@ Where os2 loses (2,000 hands):
   all-in pots); with them, having seen that Slumbot calls, 30 times.
 - Stacks of 200 big blinds are new to os2 (it trained at 100), which may cost something too.
 
-The next step for training is an opponent that calls and folds about as often as it should,
+The next step for training was an opponent that calls and folds about as often as it should,
 so that betting a lot stops paying; every opponent so far could be beaten that way.
+
+#### os3: an opponent that calls and folds about right
+
+Two new test opponents (see [Bots](#bots)): `reader`, which calls down a player whose
+statistics say they bet all the time, and `lag`, which raises most hands before the flop as
+Slumbot does and plays like `reader` after it. os2 beats `lag` by only 39 ± 22 (11 ± 31 at
+200 big blinds), and loses to it with its statistics off.
+
+`train.py --chips 200,400` gives half the training tables 200 big blinds, as at Slumbot
+(the list is used in turn by the `thenv` processes). os3 trained on from os2 against
+mostly `lag`, with more heads-up tables:
+
+```bash
+cd rl
+.venv/bin/python train.py --self-play --start-from models/os2.pt \
+    --pool-anchor models/os2.txt,models/os1.txt,models/exploit-os2.txt,models/exploit-os1.txt,models/exploit-mix2.txt \
+    --pool-dir models/pool-os3 --opponents equity:3,rules:1,calling:1,random:1,bluff:2,reader:2,lag:4,rl:6 \
+    --players 2,2,2,2,2,2,3,4,6 --session 200 --switch 25 --con 15 --chips 200,400 \
+    --total-timesteps 12000000 --learning-rate 2e-4 --out models/os3
+```
+
+It learned to fold, but too much: an exploiter (2 million decisions, heads-up, as before)
+that bets and raises nearly every hand won 165 from it. So three more rounds followed, each
+starting from the last network and adding the exploiters found so far to the pool of
+opponents, two exploiters per network (seeds 1 and 2) to tell a real hole from a lucky one:
+
+- **os3b** (from os3, 8 million decisions, os3's exploiter added): now it bluffs too much;
+  exploiters that call nearly everything win 346 and 327 from it.
+- **os3c** (from os3, 10 million, the exploiters of os3 and os3b added): in between; its
+  exploiters (again callers) win 178 and 191.
+- **os3d** (from os3c, 10 million, os3c's exploiters added too, learning rate 1e-4): its two
+  exploiters find nothing and lose 40 and 29, as os2's did (80 and 59). It is built in now.
+
+```bash
+.venv/bin/python train.py --self-play --start-from models/os3c.pt \
+    --pool-anchor models/os3c.txt,models/os3.txt,models/os3b.txt,models/os2.txt,models/exploit-os3.txt,models/exploit2-os3.txt,models/exploit-os3b.txt,models/exploit2-os3b.txt,models/exploit1-os3c.txt,models/exploit2-os3c.txt,models/exploit-os1.txt,models/exploit-mix2.txt \
+    --pool-dir models/pool-os3d --opponents equity:3,rules:1,calling:1,random:1,bluff:2,reader:2,lag:4,rl:12 \
+    --players 2,2,2,2,2,2,3,4,6 --session 200 --switch 25 --con 15 --chips 200,400 \
+    --total-timesteps 10000000 --learning-rate 1e-4 --out models/os3d
+```
+
+| Heads-up, bb/100 | os3d (built in) | os3c | os3b | os3 | os2 |
+|---|---|---|---|---|---|
+| **vs Slumbot, 2,000 hands** | **+10.0 ± 96.6** | -37.6 ± 89.4 | | -101.7 ± 109.8 | -131.9 ± 95.8 |
+| vs os2, 50,000 hands | +104.9 ± 19.0 | +97.6 ± 17.9 | +77.2 ± 18.8 | -4.8 ± 18.0 | |
+| vs os2, 200 big blinds | +149.8 ± 24.9 | +139.0 ± 25.9 | +79.7 ± 28.6 | -27.2 ± 26.5 | |
+| what its own exploiters win (seeds 1, 2) | -40, -29 (they lose) | 178, 191 | 346, 327 | 165, 103 | -80, -59 (they lose) |
+| vs `lag`, 30,000 hands | +110.6 ± 18.4 | +98.2 ± 20.2 | +71.7 ± 22.9 | +114.9 ± 24.2 | +39.3 ± 22.0 |
+| vs `lag`, 200 big blinds | +106.7 ± 23.1 | +123.4 ± 27.8 | +129.9 ± 34.5 | +225.4 ± 38.2 | +11.1 ± 30.5 |
+| vs `reader` | +103.1 ± 18.8 | +111.9 ± 19.8 | +103.2 ± 20.1 | +107.7 ± 20.4 | +86.4 ± 18.9 |
+| vs `equity` | +57.6 ± 9.9 | +60.4 ± 11.0 | +55.0 ± 11.0 | +45.9 ± 12.1 | +45.8 ± 11.7 |
+| vs `rules` | +45.8 ± 8.4 | +52.1 ± 7.6 | +48.1 ± 8.1 | +42.7 ± 8.4 | +44.6 ± 7.8 |
+| vs os1, 50,000 hands | +4.9 ± 24.9 | -59.2 ± 27.9 | -54.8 ± 28.5 | +93.1 ± 25.8 | +12.6 ± 24.9 |
+| vs mix2 | +173.0 ± 9.7 | +211.4 ± 10.4 | +256.6 ± 12.6 | +231.2 ± 11.3 | +174.9 ± 11.8 |
+| vs lg1 | +69.9 ± 21.8 | +129.7 ± 24.4 | +133.6 ± 25.4 | +116.0 ± 24.1 | +190.0 ± 25.2 |
+| vs the exploiter of os1 | +213.7 ± 45.7 | +74.3 ± 37.0 | +56.5 ± 36.3 | +11.7 ± 28.6 | -55.0 ± 31.4 |
+| con every 50: the bluffing hands | +719.9 ± 52.6 | +719.0 ± 49.3 | +666.6 ± 49.7 | +646.9 ± 46.9 | +510.3 ± 41.5 |
+| the same, statistics off | +689.1 ± 51.2 | +821.3 ± 54.8 | +786.8 ± 56.6 | +802.3 ± 53.8 | +641.7 ± 47.8 |
+| vs `random` | +978.1 ± 75.5 | +1139.9 ± 84.1 | +1262.7 ± 88.0 | +1277.8 ± 92.1 | +999.6 ± 78.1 |
+
+Against Slumbot, all hands that reached a showdown, split by who bet or raised last:
+
+| Showdowns, bb | os2 | os3 | os3c | os3d |
+|---|---|---|---|---|
+| we bet last, Slumbot called | 332 hands, -2318 | 257, -3660 | 306, -1073 | 279, **+321** |
+| Slumbot bet last, we called | 228 hands, -3085 | 89, -1061 | 288, -1457 | 325, -1183 |
+| Slumbot folded | 1112 hands, +4797 | 1245, +5886 | 1063, +4106 | 998, +3713 |
+| we folded | 325 hands, -2029 | 409, -3199 | 341, -2329 | 398, -2652 |
+
+- os3d plays Slumbot about even: 2,000 hands are still few (± 97), but it is some 140
+  bb/100 better than os2 and the best of anything here; `equity` lost 37.
+- The gain is at the showdown. os2 lost 5,400 bb there, os3d 860: its bets are called by
+  worse hands now (+321 where os2 lost 2,318), and it calls about as often as before but
+  loses less doing it. It bluffs less, so Slumbot folds less (998 hands against 1,112).
+- os3 alone was not enough: it stopped calling (89 calls to showdown against 228) but bet
+  into Slumbot's calls with weak hands (-3,660). Plugging one hole opened another each round
+  (folds too much, bluffs too much); adding every exploiter to the pool, both kinds at once,
+  is what settled it.
+- At our tables os3d beats os2 by 105 (150 at 200 big blinds) and every other version and
+  exploiter; it ties os1. It wins less than os2 from lg1 (+70 against +190), which plays
+  looser. Its statistics now help against fast cons (+720 with, +689 without), where os2's
+  hurt (+510 against +642).
 
 ## Test
 ```bash
