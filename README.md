@@ -654,7 +654,7 @@ opponents, two exploiters per network (seeds 1 and 2) to tell a real hole from a
 
 | Heads-up, bb/100 | os3d (built in) | os3c | os3b | os3 | os2 |
 |---|---|---|---|---|---|
-| **vs Slumbot, 2,000 hands** | **+10.0 ± 96.6** | -37.6 ± 89.4 | | -101.7 ± 109.8 | -131.9 ± 95.8 |
+| **vs Slumbot** (os3d 8,000 hands, the others 2,000) | **-36.1 ± 43.0** | -37.6 ± 89.4 | | -101.7 ± 109.8 | -131.9 ± 95.8 |
 | vs os2, 50,000 hands | +104.9 ± 19.0 | +97.6 ± 17.9 | +77.2 ± 18.8 | -4.8 ± 18.0 | |
 | vs os2, 200 big blinds | +149.8 ± 24.9 | +139.0 ± 25.9 | +79.7 ± 28.6 | -27.2 ± 26.5 | |
 | what its own exploiters win (seeds 1, 2) | -40, -29 (they lose) | 178, 191 | 346, 327 | 165, 103 | -80, -59 (they lose) |
@@ -671,20 +671,28 @@ opponents, two exploiters per network (seeds 1 and 2) to tell a real hole from a
 | the same, statistics off | +689.1 ± 51.2 | +821.3 ± 54.8 | +786.8 ± 56.6 | +802.3 ± 53.8 | +641.7 ± 47.8 |
 | vs `random` | +978.1 ± 75.5 | +1139.9 ± 84.1 | +1262.7 ± 88.0 | +1277.8 ± 92.1 | +999.6 ± 78.1 |
 
-Against Slumbot, all hands that reached a showdown, split by who bet or raised last:
+Against Slumbot, how the hands ended; showdowns are split by who bet or raised last. os3d
+played 8,000 hands (the first run carried on to 4,000, plus two runs of 2,000 that started
+their statistics afresh, seeds 5 and 6), the others 2,000:
 
-| Showdowns, bb | os2 | os3 | os3c | os3d |
-|---|---|---|---|---|
-| we bet last, Slumbot called | 332 hands, -2318 | 257, -3660 | 306, -1073 | 279, **+321** |
-| Slumbot bet last, we called | 228 hands, -3085 | 89, -1061 | 288, -1457 | 325, -1183 |
-| Slumbot folded | 1112 hands, +4797 | 1245, +5886 | 1063, +4106 | 998, +3713 |
-| we folded | 325 hands, -2029 | 409, -3199 | 341, -2329 | 398, -2652 |
+| bb | os2 | os3 | os3c | os3d, first 2,000 | os3d, all 8,000 |
+|---|---|---|---|---|---|
+| we bet last, Slumbot called | 332 hands, -2318 | 257, -3660 | 306, -1073 | 279, +321 | 1156, **-115** |
+| Slumbot bet last, we called | 228 hands, -3085 | 89, -1061 | 288, -1457 | 325, -1183 | 1287, **-7797** |
+| Slumbot folded | 1112 hands, +4797 | 1245, +5886 | 1063, +4106 | 998, +3713 | 4074, +14774 |
+| we folded | 325 hands, -2029 | 409, -3199 | 341, -2329 | 398, -2652 | 1480, -9749 |
 
-- os3d plays Slumbot about even: 2,000 hands are still few (± 97), but it is some 140
-  bb/100 better than os2 and the best of anything here; `equity` lost 37.
-- The gain is at the showdown. os2 lost 5,400 bb there, os3d 860: its bets are called by
-  worse hands now (+321 where os2 lost 2,318), and it calls about as often as before but
-  loses less doing it. It bluffs less, so Slumbot folds less (998 hands against 1,112).
+- os3d loses to Slumbot by 36 ± 43 over 8,000 hands. Its first 2,000 (+10 ± 97) were lucky:
+  the 6,000 after them lost 51 ± 47. That is about 100 bb/100 better than os2, but no better
+  than `equity` (-37 ± 37): training stopped Slumbot from exploiting it, and has not yet
+  found anything that beats Slumbot's play.
+- The gain is at the showdown. Its bets are no longer called by better hands: about even
+  over 1,156 such showdowns (-0.1 bb each), where os2 lost 7 bb each. Calling Slumbot's bets
+  is the leak that is left: -6.1 bb each over 1,287 calls (os2: -13.5). It bluffs less, so
+  Slumbot folds less (half the hands against 56% for os2).
+- It never folded before the flop in 8,000 hands (every small blind played, 50% raised).
+  Slumbot's raises are nearly all min-raises, so the price is low, but it may be what puts
+  os3d in so many spots after the flop where it has to call or give up.
 - os3 alone was not enough: it stopped calling (89 calls to showdown against 228) but bet
   into Slumbot's calls with weak hands (-3,660). Plugging one hole opened another each round
   (folds too much, bluffs too much); adding every exploiter to the pool, both kinds at once,
