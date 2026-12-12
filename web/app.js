@@ -4,7 +4,7 @@
 // draws whatever the last "state" message says.
 
 import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds } from './logic.js';
+         boardOn, formatChips, formatSeconds, toCall } from './logic.js';
 import { translate, hasString, handName, eventPieces, errorText } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -801,6 +801,11 @@ function renderMine(st) {
 
 function renderActions(st) {
   const me = st.seats[st.you];
+  // What it costs to stay in, next to whose turn it is.
+  const owed = toCall(st);
+  const turnLine = (words, style = '') => el('div', { class: 'status-line' + style },
+    el('span', { class: 'words' }, words),
+    owed > 0 ? el('span', { class: 'to-call' }, t('turn.call') + ' ', el('b', {}, formatChips(owed))) : null);
   const box = $('actions');
 
   if (st.game_over) {
@@ -840,7 +845,7 @@ function renderActions(st) {
     const who = st.seats[st.turn];
     const words = me && me.status === 'sitting_out' ? t('turn.watching')
                 : who ? t('turn.other', { name: who.name }) : t('turn.none');
-    fill(box, el('div', { class: 'status-line' }, words), rebuy ? el('div', { class: 'buttons' }, rebuy) : null);
+    fill(box, turnLine(words), rebuy ? el('div', { class: 'buttons' }, rebuy) : null);
     return;
   }
 
@@ -904,7 +909,7 @@ function renderActions(st) {
   }
 
   fill(box,
-    el('div', { class: 'status-line yours' }, t('turn.yours')),
+    turnLine(t('turn.yours'), ' yours'),
     el('div', { class: 'buttons' }, buttons),
     raiseRow,
     el('div', { class: 'keys' }, t('keys.hint')));
