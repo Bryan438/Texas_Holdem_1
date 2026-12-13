@@ -83,6 +83,16 @@ export function raiseSizes(state) {
   };
 }
 
+// What the viewer still has to put in to stay in the hand: the bet to match
+// less what already lies in front of them, or all they have left when that is
+// less. Also known before it is their turn. 0 when there is nothing to call.
+export function toCall(state) {
+  const me = state && state.seats ? state.seats[state.you] : null;
+  if (!me || state.stage === 'waiting' || me.status !== 'active') return 0;
+  if (state.actions) return state.actions.call || 0;
+  return Math.max(0, Math.min((state.current_bet || 0) - (me.bet || 0), me.stack));
+}
+
 export function clampRaise(value, range) {
   const n = Math.round(Number(value));
   if (!Number.isFinite(n)) return range.min;

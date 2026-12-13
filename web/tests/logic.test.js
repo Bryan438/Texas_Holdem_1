@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds } from '../logic.js';
+         boardOn, formatChips, formatSeconds, toCall } from '../logic.js';
 import { LANGUAGES, translate, handName, eventKey, eventPieces, errorText, allKeys } from '../i18n.js';
 
 test('cards are read from their two-letter codes', () => {
@@ -107,6 +107,23 @@ test('raise sizes follow the pot and stay inside what the server allows', () => 
   assert.equal(clampRaise(999, range), 60);
   assert.equal(clampRaise('abc', range), 4);
   assert.equal(clampRaise(12.6, range), 13);
+});
+
+test('what there is left to call, on your turn and before it', () => {
+  const state = (me, rest = {}) => ({ stage: 'flop', you: 1, current_bet: 20, ...rest,
+                                      seats: [{ status: 'active', bet: 20, stack: 80 }, { status: 'active', ...me }] });
+  assert.equal(toCall(state({ bet: 0, stack: 100 })), 20);
+  assert.equal(toCall(state({ bet: 5, stack: 95 })), 15);              // part of it is already in
+  assert.equal(toCall(state({ bet: 20, stack: 80 })), 0);              // matched
+  assert.equal(toCall(state({ bet: 0, stack: 12 })), 12);              // all that is left
+  assert.equal(toCall(state({ bet: 0, stack: 100 }, { current_bet: 0 })), 0);
+  assert.equal(toCall(state({ bet: 0, stack: 100 }, { actions: { call: 20 } })), 20);
+  assert.equal(toCall(state({ bet: 0, stack: 100 }, { current_bet: 0, actions: { check: true } })), 0);
+  assert.equal(toCall(state({ status: 'folded', bet: 0, stack: 100 })), 0);
+  assert.equal(toCall(state({ status: 'allin', bet: 10, stack: 0 })), 0);
+  assert.equal(toCall(state({ bet: 0, stack: 100 }, { stage: 'waiting' })), 0);
+  assert.equal(toCall(null), 0);
+  assert.equal(toCall({ stage: 'flop', you: null, seats: [] }), 0);    // not at the table
 });
 
 test('a new decision is told apart from the same one sent again', () => {

@@ -551,6 +551,10 @@ select {
 .actions { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .actions .status-line { color: var(--muted); font-size: 15px; }
 .actions .status-line.yours { color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+/* What it costs to stay in the hand, after whose turn it is */
+.to-call { white-space: nowrap; }
+.to-call::before { content: " · "; white-space: pre; }
+.to-call b { font-family: var(--rounded); font-variant-numeric: tabular-nums; font-weight: 700; color: var(--orange); }
 .buttons { display: flex; gap: 10px; flex-wrap: wrap; }
 .buttons button { flex: 1 1 110px; padding: 13px 16px; font-size: 17px; border-radius: 14px; }
 
@@ -977,7 +981,10 @@ select {
   .mine .made { max-width: none; }
   .actions { gap: 8px; }
   .actions .status-line { font-size: 14px; text-align: center; }
-  .actions .status-line.yours { display: none; }   /* your seat glows and counts down */
+  /* Your seat glows and counts down, so only what there is to call is said. */
+  .actions .status-line.yours { font-size: 15px; font-weight: 600; }
+  .yours .words, .yours .to-call::before { display: none; }
+  .yours:not(:has(.to-call)) { display: none; }
   .buttons { flex-wrap: nowrap; gap: 8px; }
   .buttons button { flex: 1 1 0; min-width: 0; padding: 11px 6px; font-size: 16px; border-radius: 12px;
                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1022,6 +1029,7 @@ select {
   .notice { grid-column: 2; grid-row: 3; }
   .buttons { flex-wrap: wrap; }
   .buttons button.primary { flex-basis: 100%; }   /* the column is narrow: raise gets its own row */
+  .buttons:not(:has(.primary)) button { flex-basis: auto; }   /* "Call 198 (all-in)" needs more room than "Fold" */
   .ring, .felt { inset: 34px 44px 40px; }
   .seat { width: 68px; }
   .seat .plate { padding: 2px 3px 3px; }
