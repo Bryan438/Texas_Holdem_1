@@ -31,6 +31,8 @@ struct table_config{
   int bot_delay_ms = 1000;  // a bot the server runs waits this long before each move
   int disconnect_grace_seconds = 30; // a player who disconnects during a hand keeps their
                                      // cards this long before folding (0 = folds at once)
+  int seat_hold_seconds = 600; // a player gone this long gives up the seat between hands;
+                               // the chips are kept for them (0 = the seat waits for ever)
   bool log_events = true;  // print events on the server console
   std::string history_path; // append every finished hand here as one JSON line ("" = off)
   unsigned seed = 0;       // 0 = shuffle at random; N = the same decks every run (bot matches, tests)
@@ -242,6 +244,7 @@ class table: public observer{
     void remove_player(int seat, bool kicked, const std::string& by = "");
     void erase_seat(int seat);
     void purge_leavers();
+    bool free_abandoned_seats();
     bool alone_with_bots(int seat) const;
     json standings() const;
     int take_seat();

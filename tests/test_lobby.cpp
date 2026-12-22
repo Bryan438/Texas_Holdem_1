@@ -241,6 +241,19 @@ TEST(an_empty_table_closes_after_ten_minutes_but_not_the_main_one){
   CHECK(h.error_code(1) == "no_table");
 }
 
+// The main table never closes, so nothing else would clear its seats.
+TEST(the_main_table_frees_the_seats_of_people_long_gone){
+  hall h;
+  h.connect(1);
+  h.connect(2);
+  h.join(1, "Ann", lobby::MAIN);
+  h.l.on_disconnect(1);
+  h.now += 600 * 1000;
+  h.l.tick();
+  CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 0);
+  CHECK_EQ(h.tables(2)[0].value("seats", -1), 0);   // the lobby heard
+}
+
 TEST(the_console_kicks_by_name_and_table){
   hall h;
   h.connect(1);

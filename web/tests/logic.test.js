@@ -192,6 +192,7 @@ test('events are worded in either language', () => {
   assert.equal(text('en', { kind: 'check', name: 'Al', reason: 'timeout' }), 'Al checks (out of time)');
   assert.equal(text('zh', { kind: 'disconnected', name: 'Al', grace: 30 }), 'Al 掉线了，30 秒内回来可以继续这一手');
   assert.equal(text('en', { kind: 'disconnected', name: 'Al' }), 'Al disconnected');
+  assert.equal(text('zh', { kind: 'seat_freed', name: 'Al' }), 'Al 离开太久，座位已空出，筹码会保留');
   assert.equal(text('zh', { kind: 'game_over', name: 'Al' }), 'Al 结束了牌局');
   assert.equal(text('en', { kind: 'new_game', name: 'Al', amount: 200 }), 'Al started a new game: everyone has 200 chips');
   assert.equal(text('zh', { kind: 'hand_cancelled', hand: 4 }), '第 4 手作废，下注已退回');

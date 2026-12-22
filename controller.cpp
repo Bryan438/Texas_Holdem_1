@@ -27,6 +27,8 @@ static void usage(const char* program){
          "                  (default 1)\n"
          "  --grace N       a player who disconnects during a hand keeps their cards for\n"
          "                  N seconds before folding (default 30, 0 = folds at once)\n"
+         "  --hold-seat N   a player gone for N seconds gives up the seat between hands;\n"
+         "                  the chips are kept for them (default 600, 0 = never)\n"
          "  --history FILE  append every finished hand to FILE as JSON lines\n"
          "                  (default hands.jsonl; it holds every player's cards)\n"
          "  --no-history    do not save hands\n"
@@ -226,6 +228,9 @@ int main(int argc, char* argv[]){
     }
     else if(arg == "--grace" && has_value){
       config.disconnect_grace_seconds = number(argv[0], argv[++i]);
+    }
+    else if(arg == "--hold-seat" && has_value){
+      config.seat_hold_seconds = number(argv[0], argv[++i]);
     }
     else if(arg == "--next-hand" && has_value){
       config.next_hand_seconds = number(argv[0], argv[++i]);
