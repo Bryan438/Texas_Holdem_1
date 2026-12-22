@@ -90,14 +90,20 @@ the server itself: there is nothing else to start. (Bots in another terminal,
 - You sit at one table at a time. **Leave** brings you back to the lobby; your chips at that
   table are kept for you as usual. A reload sits you down at the same table again.
 
-- The page shows the table from your seat: everyone's stack, bet and status, the board,
-  the pot, your cards and best hand, whose turn it is with the time left, and a hand log.
+- The page shows the table from your seat: the board, the pot, your cards and best hand,
+  and a hand log. Each player is a plate like those of a televised tournament: their chips,
+  their cards standing on their name, small tabs for the dealer and the blinds, and a line
+  with what they just did ("Raise to 40", "Call 14"), the clock on their turn, or what
+  they won and with which hand. A coloured name is in the hand and a grey one is out of it;
+  a yellow frame is to act, a red line is all-in, gold is the winner. There is no winning
+  chance beside the cards, as there is on television: the page does not know the other
+  players' cards before the showdown.
 - On your turn: fold, check or call, or raise with the slider, the number box or the
   min / ½ pot / pot / all-in buttons. Keys: `F` fold, `C` check or call, `R` raise.
 - "Review last hand" shows the finished hand street by street.
-- **The host** is the first person to sit down (marked on their seat). Only the host deals,
-  adds bots, and sends someone away with the × on their seat (a bot at once, a person after
-  a question; a person in a hand folds). When the host leaves, sits out, or is away longer
+- **The host** is the first person to sit down (a star beside their name). Only the host
+  deals, adds bots, and sends someone away: × on a bot's plate at once, ••• on a person's
+  after a question (a person in a hand folds). When the host leaves, sits out, or is away longer
   than the grace period, the next person in seat order takes over. A host who does nothing
   for a minute between hands holds nobody up either: whoever deals then is the new host.
   With only bots at the table, anyone may deal.
@@ -765,8 +771,9 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
 - bots added from the page: names, styles, the move delay, 25 whole hands that add up, seats
   for the next hand, a full table, removal only between hands and only of those bots, the
   button passed on, no play once every person has left
-- the web client (`web/tests`, run by Node): seat and chip positions, raise sizes, the
-  last-hand review, every string present in both languages with the same placeholders
+- the web client (`web/tests`, run by Node): seat and chip positions, what each player's
+  plate says and how far plates shrink so that no two touch, raise sizes, the last-hand
+  review, every string present in both languages with the same placeholders
 - full hands driven through `table::on_message` with a fake clock: state reaching every
   player after every action, private hole cards, minimum raises, all-ins, turn timer,
   disconnect and reconnect (with and without the token), the next-hand countdown,

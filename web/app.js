@@ -4,7 +4,7 @@
 // draws whatever the last "state" message says.
 
 import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds, toCall, connectionCheck } from './logic.js';
+         boardOn, formatChips, formatSeconds, toCall, connectionCheck, lastMoves, seatLine, isOut, plateFit, besideBoard } from './logic.js';
 import { translate, hasString, handName, eventPieces, errorText } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -87,29 +87,33 @@ function fill(node, ...children) {
   node.replaceChildren(...children.flat().filter((child) => child != null && child !== false));
 }
 
-// A round picture with the name's first letter, in a colour that stays the
-// same for that name. Bots are grey.
-const AVATAR_COLORS = ['#ff3b30', '#ff9500', '#34c759', '#00c7be', '#30b0c7', '#007aff',
-                       '#5856d6', '#af52de', '#ff2d55', '#a2845e'];
-function avatarEl(seat) {
+// The picture on a player's plate: the name's first letter, in a colour that
+// stays the same for that name. A bot has a robot instead.
+const FACE_COLORS = ['#b8433a', '#b8742a', '#4d8a4a', '#2f8a83', '#35799b', '#3f66b0',
+                     '#6458b3', '#8d4fa8', '#b14673', '#8a6d4b'];
+function faceEl(seat) {
+  if (seat.bot) return el('div', { class: 'face bot', role: 'img', 'aria-label': t('bot.tag'), title: t('bot.tag') });
   const letter = ([...seat.name.trim()][0] || '?').toUpperCase();
   let hash = 0;
   for (const ch of seat.name) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-  return el('div', { class: 'avatar' + (seat.bot ? ' bot' : ''), 'aria-hidden': 'true',
-                     style: seat.bot ? null : `--avatar:${AVATAR_COLORS[hash % AVATAR_COLORS.length]}` }, letter);
+  return el('div', { class: 'face', 'aria-hidden': 'true',
+                     style: `--face:${FACE_COLORS[hash % FACE_COLORS.length]}` }, letter);
 }
 
-function cardEl(code, size = '') {
+// A card: face up, 'back' for face down, or 'slot' for the place of one to come.
+// It is the same card everywhere; where it lies sets its size (see .card).
+function cardEl(code) {
   const parts = cardParts(code);
-  if (!parts) return el('div', { class: `card ${size} ${code === 'back' ? 'back' : 'slot'}` });
-  return el('div', { class: `card ${size} ${parts.red ? 'red' : ''}`, 'aria-label': parts.rank + parts.suit },
-            el('span', { class: 'rank' }, parts.rank), el('span', { class: 'suit' }, parts.suit));
+  if (!parts) return el('div', { class: 'card ' + (code === 'back' ? 'back' : 'slot') });
+  return el('div', { class: 'card' + (parts.red ? ' red' : ''), role: 'img', 'aria-label': parts.rank + parts.suit },
+            el('span', { class: 'rank' }, parts.rank), el('span', { class: 'suit ' + code[1] }));
 }
 
 function inlineCards(codes) {
   return codes.map((code) => {
     const parts = cardParts(code);
-    return parts ? el('span', { class: 'inline-card' + (parts.red ? ' red' : '') }, parts.rank + parts.suit) : code;
+    return parts ? el('span', { class: 'inline-card' + (parts.red ? ' red' : ''), role: 'img', 'aria-label': parts.rank + parts.suit },
+                      parts.rank, el('span', { class: 'suit ' + code[1] })) : code;
   });
 }
 
@@ -506,19 +510,19 @@ function renderGame() {
   $('end-game').hidden = Boolean(st.game_over);
   // The host may close a table of their own; the main table always stays.
   $('close-table').hidden = !(st.host === st.you && st.table && st.table.id !== 1);
-  $('meta').textContent = (st.table ? tableName(st.table.id, st.table.name) + ' · ' : '') +
-                          (st.hand > 0 ? t('meta.hand', { n: st.hand }) + ' · ' : '') +
-                          t('meta.blinds', { sb: st.blinds[0], bb: st.blinds[1] });
+  fill($('meta'), st.table && el('b', {}, tableName(st.table.id, st.table.name)),
+       el('span', {}, (st.hand > 0 ? t('meta.hand', { n: st.hand }) + ' · ' : '') +
+                      t('meta.blinds', { sb: st.blinds[0], bb: st.blinds[1] })));
   // A new state (not the same one drawn again, say in another language):
   // what changed since the last one is shown moving.
   const fresh = st !== S.drawn;
   const before = fresh ? chipsBefore() : null;
   renderVote(st);
   renderChatControls(st);
-  renderSeats(st);
-  renderCenter(st);
-  renderMine(st);
+  // The seats last: they are fitted to the room your buttons leave and to the board.
   renderActions(st);
+  renderCenter(st);
+  renderSeats(st);
   if (fresh) {
     animateChange(S.drawn, st, before);
     S.drawn = st;
@@ -531,6 +535,7 @@ function renderGame() {
 function renderSeats(st) {
   const live = st.stage !== 'waiting';
   const winners = live ? [] : (st.result || []).map((r) => r.seat);
+  const moves = lastMoves(S.log);
   const nodes = [];
   // On a phone the seats are spaced along the edge of the ring, for its
   // shape, so the ones at the ends do not crowd.
@@ -541,44 +546,31 @@ function renderSeats(st) {
     const mine = seat.seat === st.you;
     // Disconnected in the middle of a hand: still holding cards, for a while.
     const away = live && seat.reconnect_in != null;
-    const out = !away && ['folded', 'sitting_out', 'idle', 'disconnected', 'busted', 'left'].includes(seat.status);
+    const out = !away && isOut(seat);
     const holding = live && (seat.status === 'active' || seat.status === 'allin' || away);
 
     let cards = [];
-    if (seat.cards) cards = seat.cards.map((code) => cardEl(code, 'small'));
-    else if (holding) cards = [cardEl('back', 'small'), cardEl('back', 'small')];
-
-    let status = '', statusClass = 'status', awayUntil = null;
-    if (away) {
-      awayUntil = Date.now() + seat.reconnect_in * 1000;
-      status = t('status.away', { n: seat.reconnect_in });
-      statusClass += ' away';
-    }
-    else if (out || seat.status === 'allin') {
-      status = t('status.' + seat.status);
-      if (seat.status === 'allin') statusClass += ' allin';
-    }
-    else if (seat.hand) {
-      status = handName(S.lang, seat.hand);
-      statusClass += ' made';
-    }
+    if (seat.cards) cards = seat.cards.map(cardEl);
+    else if (holding) cards = [cardEl('back'), cardEl('back')];
 
     const badges = [];
-    if (st.host === seat.seat) {
-      badges.push(el('span', { class: 'badge host', title: t('badge.host.label') }, t('badge.host')));
-    }
     if (st.hand > 0 && st.dealer === seat.seat) {
-      badges.push(el('span', { class: 'badge', title: t('badge.dealer.label') }, t('badge.dealer')));
+      badges.push(el('span', { class: 'badge dealer', title: t('badge.dealer.label') }, t('badge.dealer')));
     }
     if (st.small_blind === seat.seat) {
-      badges.push(el('span', { class: 'badge blind', title: t('badge.small_blind.label') }, t('badge.small_blind')));
+      // With two players the dealer posts the small blind: two marks, less room.
+      badges.push(el('span', { class: 'badge', title: t('badge.small_blind.label') },
+                     t(badges.length > 0 ? 'badge.small_blind.short' : 'badge.small_blind')));
     }
     if (st.big_blind === seat.seat) {
-      badges.push(el('span', { class: 'badge blind', title: t('badge.big_blind.label') }, t('badge.big_blind')));
+      badges.push(el('span', { class: 'badge', title: t('badge.big_blind.label') }, t('badge.big_blind')));
     }
 
     const turn = st.turn === seat.seat;
-    const classes = ['seat', mine && 'me', turn && 'turn', winners.includes(seat.seat) && 'winner', out && 'out'];
+    const classes = ['seat', mine && 'me', turn && 'turn', winners.includes(seat.seat) && 'winner', out && 'out',
+                     seat.status === 'folded' && 'folded',
+                     // where a chat bubble has room
+                     at.y < 30 && 'far', at.x < 25 && 'left', at.x > 75 && 'right'];
     // The host may send anyone else away: a bot at once, a person after asking.
     const kick = () => send({ type: 'kick', seat: seat.seat });
     // A bot goes at once (×); for a person a menu: mute in chat, or remove.
@@ -589,29 +581,54 @@ function renderSeats(st) {
       : el('button', { class: 'remove more', type: 'button', title: t('seat.menu', { name: seat.name }),
                        'aria-label': t('seat.menu', { name: seat.name }), 'aria-haspopup': 'menu',
                        onclick: (e) => openSeatMenu(seat.name, e.currentTarget) }, '•••');
-    // The cards stand above a name plate: picture, name, chips, what is happening.
+    // Names are drawn in capitals, unless that would make two of them the same.
+    const alike = st.seats.some((other) => other !== seat && other.name.toUpperCase() === seat.name.toUpperCase());
+    // A plate like the ones on televised tournaments: the picture over the
+    // chips, the cards standing on the name, and what the player just did.
     nodes.push(el('div', { class: classes.filter(Boolean).join(' '), 'data-seat': seat.seat, style: `left:${at.x}%;top:${at.y}%` },
-      el('div', { class: 'cards' }, cards),
       el('div', { class: 'plate' },
-        remove,
+        faceEl(seat),
+        el('div', { class: 'cards' }, cards),
         el('div', { class: 'badges' }, badges),
-        bubbleEl(seat.name),
-        avatarEl(seat),
-        el('div', { class: 'who' },
-          el('div', { class: 'name', title: seat.name }, mine ? `${seat.name} (${t('you')})` : seat.name),
-          el('div', { class: 'stack' }, formatChips(seat.stack), seat.bot && el('span', { class: 'tag' }, t('bot.tag')),
-             seat.muted && el('span', { class: 'tag' }, t('muted.tag'))),
-          // On a narrow screen the bet is written in the seat; on a wide one it lies on the felt.
-          seat.bet > 0 && el('div', { class: 'betline' }, t('bet.label') + ' ' + formatChips(seat.bet)),
-          turn && S.turnEndsAt && !away ? el('div', { class: 'timer' })
-            : el('div', { class: statusClass, 'data-away-until': awayUntil }, status)))));
+        el('div', { class: 'name' + (alike ? ' as-written' : ''), title: seat.name },
+          el('span', { class: 'words' }, mine ? `${seat.name} (${t('you')})` : seat.name),
+          st.host === seat.seat && el('span', { class: 'host', title: t('badge.host.label') }, '★'),
+          seat.muted && el('span', { class: 'tag' }, t('muted.tag'))),
+        el('div', { class: 'stack' }, formatChips(seat.stack)),
+        lineEl(st, seat, moves.get(seat.name)),
+        remove,
+        bubbleEl(seat.name))));
 
     if (seat.bet > 0) {
       nodes.push(el('div', { class: 'bet', 'data-seat': seat.seat }, formatChips(seat.bet)));
     }
   }
   fill($('seats'), nodes);
+  fitPlates();
   placeBets();
+}
+
+// The line under the name (see seatLine); with a clock while it is their turn
+// or while a lost connection may still come back.
+function lineEl(st, seat, move) {
+  const { key, style, n, hand } = seatLine(st, seat, move);
+  const words = t(key, { n: formatChips(n), hand: handName(S.lang, hand) });
+  return el('div', { class: 'line ' + style, title: style === 'away' ? null : words,
+                     'data-away-until': style === 'away' ? Date.now() + n * 1000 : null },
+            words, style === 'turn' && S.turnEndsAt ? [' ', el('span', { class: 'timer' })] : null);
+}
+
+// Many players at a small table: every plate shrinks, just enough that no two touch.
+function fitPlates() {
+  const ring = $('seats');
+  ring.style.setProperty('--fit', 1);
+  ring.style.setProperty('--fit', plateFit([...ring.querySelectorAll('.seat')].map((seat) => boxOn(ring, seat)), 6, 0.65));
+}
+
+// Where something lies on the ring: its middle and its size.
+function boxOn(ring, node) {
+  const from = ring.getBoundingClientRect(), r = node.getBoundingClientRect();
+  return { x: r.left + r.width / 2 - from.left, y: r.top + r.height / 2 - from.top, width: r.width, height: r.height };
 }
 
 // Put each bet on the felt just inside its seat. Needs the seats' real sizes,
@@ -619,11 +636,18 @@ function renderSeats(st) {
 function placeBets() {
   const ring = $('seats');
   const middle = { x: ring.clientWidth / 2, y: ring.clientHeight / 2 };
+  const cards = document.querySelector('#center .board');
+  const board = cards && boxOn(ring, cards);
   for (const chips of ring.querySelectorAll('.bet')) {
     const seat = ring.querySelector(`.seat[data-seat="${chips.dataset.seat}"]`);
     if (!seat) continue;
-    const at = chipPlace({ x: seat.offsetLeft, y: seat.offsetTop }, middle,
-                         { width: seat.offsetWidth, height: seat.offsetHeight }, 20);
+    // Room for half the plate and half the chips, whichever side they meet on.
+    const width = chips.offsetWidth, height = chips.offsetHeight, plate = boxOn(ring, seat);
+    let at = chipPlace(plate, middle, { width: plate.width + width, height: plate.height + height }, 6);
+    // Your cards reach up towards the pot: your chips lie beside them.
+    const hand = seat.classList.contains('me') && boxOn(ring, seat.querySelector('.cards'));
+    if (hand && hand.width > 0) at = { x: hand.x + (hand.width + width) / 2 + 8, y: hand.y - hand.height * 0.15 };
+    if (board) at = besideBoard({ ...at, width, height }, board, plate, 4);
     chips.style.left = at.x + 'px';
     chips.style.top = at.y + 'px';
   }
@@ -710,17 +734,6 @@ function animateDeal(st, startedAt) {
       deal.currentTime = elapsed;
     });
   });
-  // Your own cards, big in the dock, turn over once both have reached your seat.
-  const mine = holders.findIndex((node) => Number(node.dataset.seat) === st.you);
-  if (mine >= 0) {
-    document.querySelectorAll('#mine .card').forEach((card, round) => {
-      const turn = card.animate([
-        { transform: 'perspective(500px) rotateY(-90deg)', opacity: 0 },
-        { transform: 'none', opacity: 1 },
-      ], { duration: 340, delay: (holders.length + mine) * DEAL_GAP + DEAL_TIME + round * 90, easing: EASE, fill: 'backwards' });
-      turn.currentTime = elapsed;
-    });
-  }
 }
 
 function animateChange(prev, st, before) {
@@ -812,7 +825,7 @@ function renderCenter(st) {
     nodes.push(el('div', { class: 'board' }, slots));
   }
   if (live) {
-    nodes.push(el('div', { class: 'pot' }, t('pot') + ' ', el('b', {}, formatChips(st.pot))));
+    nodes.push(el('div', { class: 'pot' }, el('span', {}, t('pot')), el('b', {}, formatChips(st.pot))));
   }
   else if (st.result && st.result.length > 0) {
     nodes.push(el('div', { class: 'result' }, st.result.map((r) => el('div', {},
@@ -821,22 +834,16 @@ function renderCenter(st) {
   fill($('center'), nodes);
 }
 
-function renderMine(st) {
-  const me = st.seats[st.you];
-  const cards = me && me.cards ? me.cards : ['slot', 'slot'];
-  fill($('mine'),
-    el('div', { class: 'cards' }, cards.map((code) => cardEl(code, 'large'))),
-    st.your_hand && me && me.cards
-      ? el('div', { class: 'made' }, t('your.hand', { hand: handName(S.lang, st.your_hand) })) : null);
-}
-
 function renderActions(st) {
   const me = st.seats[st.you];
   // What it costs to stay in, next to whose turn it is.
   const owed = toCall(st);
   const turnLine = (words, style = '') => el('div', { class: 'status-line' + style },
     el('span', { class: 'words' }, words),
-    owed > 0 ? el('span', { class: 'to-call' }, t('turn.call') + ' ', el('b', {}, formatChips(owed))) : null);
+    owed > 0 ? el('span', { class: 'to-call' }, t('turn.call') + ' ', el('b', {}, formatChips(owed))) : null,
+    // What your cards make with the board; and the keys, while they do something.
+    st.your_hand && me && me.cards ? el('span', { class: 'made' }, t('your.hand', { hand: handName(S.lang, st.your_hand) })) : null,
+    st.actions ? el('span', { class: 'keys' }, t('keys.hint')) : null);
   const box = $('actions');
 
   if (st.game_over) {
@@ -952,8 +959,7 @@ function renderActions(st) {
   fill(box,
     turnLine(t('turn.yours'), ' yours'),
     el('div', { class: 'buttons' }, buttons),
-    raiseRow,
-    el('div', { class: 'keys' }, t('keys.hint')));
+    raiseRow);
 }
 
 // One line of the log; `only` appends just that event instead of redrawing.
@@ -1376,14 +1382,16 @@ document.addEventListener('keydown', (e) => {
   else target.click();
 });
 
-window.addEventListener('resize', () => {
-  // Turned or resized enough to change the table's shape: place the seats again.
+new ResizeObserver(() => {
+  // The window, or what your buttons take of a phone's screen, has changed.
+  // If the table has another shape now, the seats are placed again.
   const ring = $('seats');
   const shape = compact.matches && ring.clientWidth > 0 ? ring.clientHeight / ring.clientWidth : null;
   const changed = (shape == null) !== (S.shape == null) || (shape != null && Math.abs(shape - S.shape) > 0.03);
-  if (S.joined && S.state && changed) renderSeats(S.state);
-  else placeBets();
-});
+  if (S.joined && S.state && changed) return renderSeats(S.state);
+  fitPlates();
+  placeBets();
+}).observe($('seats'));
 
 $('name').value = remembered(localStorage, 'th.name') || '';
 renderAll();
