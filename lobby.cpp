@@ -242,20 +242,42 @@ void lobby::tick(){
     entry& e = tables[id];
     e.game->tick();
     sync(id);
-    if(e.permanent){
+    // A table with nobody at it (people, that is) closes after a while. The
+    // main table stays; it starts afresh instead, but not while bots that
+    // connected from elsewhere play there on their own.
+    bool in_use = e.game->people_here() > 0;
+    if(e.permanent && !in_use){
+      in_use = std::any_of(seated_at.begin(), seated_at.end(), [id](const auto& at){ return at.second == id; });
+    }
+    if(in_use){
+      e.empty_since = 0;
       continue;
     }
-    // A table with nobody at it (people, that is) closes after a while.
-    if(e.game->people_here() > 0){
-      e.empty_since = 0;
-    }
-    else if(e.empty_since == 0){
+    if(e.empty_since == 0){
       e.empty_since = now_ms();
     }
-    else if(now_ms() - e.empty_since >= limits.idle_close_seconds * 1000LL){
-      close_table(id);
+    int64_t empty_ms = now_ms() - e.empty_since;
+    if(!e.permanent){
+      if(empty_ms >= limits.idle_close_seconds * 1000LL){
+        close_table(id);
+      }
+    }
+    else if(limits.main_reset_seconds > 0 && empty_ms >= limits.main_reset_seconds * 1000LL &&
+            !e.game->untouched()){
+      renew(e);
     }
   }
+}
+
+// Last week's names, chips, bots and chat are of no use to whoever comes
+// next: the same table, as if it had just been opened.
+void lobby::renew(entry& e){
+  table_config c = e.game->settings();
+  if(base.log_events){
+    printf("[lobby] table %d \"%s\" starts afresh: nobody has been at it\n", e.id, c.table_name.c_str());
+  }
+  e.game.reset(new table(out, c, now_ms));
+  sync(e.id);
 }
 
 // The host is done with their table: everyone there goes back to the lobby.

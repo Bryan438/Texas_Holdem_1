@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds, toCall } from '../logic.js';
+         boardOn, formatChips, formatSeconds, toCall, connectionCheck } from '../logic.js';
 import { LANGUAGES, translate, handName, eventKey, eventPieces, errorText, allKeys } from '../i18n.js';
 
 test('cards are read from their two-letter codes', () => {
@@ -193,6 +193,8 @@ test('events are worded in either language', () => {
   assert.equal(text('zh', { kind: 'disconnected', name: 'Al', grace: 30 }), 'Al 掉线了，30 秒内回来可以继续这一手');
   assert.equal(text('en', { kind: 'disconnected', name: 'Al' }), 'Al disconnected');
   assert.equal(text('zh', { kind: 'seat_freed', name: 'Al' }), 'Al 离开太久，座位已空出，筹码会保留');
+  assert.equal(text('zh', { kind: 'host_taken', name: 'Al', from: 'Bo' }), 'Bo 没有反应，Al 接任房主');
+  assert.equal(text('en', { kind: 'back', name: 'Al', next_hand: true }), 'Al is back (plays from the next hand)');
   assert.equal(text('zh', { kind: 'game_over', name: 'Al' }), 'Al 结束了牌局');
   assert.equal(text('en', { kind: 'new_game', name: 'Al', amount: 200 }), 'Al started a new game: everyone has 200 chips');
   assert.equal(text('zh', { kind: 'hand_cancelled', hand: 4 }), '第 4 手作废，下注已退回');
@@ -245,4 +247,15 @@ test('the host, coming back and buying in again are worded', () => {
   assert.deepEqual(eventPieces('en', { kind: 'rebuy', name: 'Bob', amount: 200 }), ['Bob buys in again for 200 chips']);
   assert.deepEqual(eventPieces('zh', { kind: 'host', name: 'Ann' }), ['Ann 现在是房主：负责发牌和管理机器人']);
   assert.equal(errorText('zh', { code: 'not_host', message: 'only the host (Ann) can deal' }), '只有房主可以这样做。');
+});
+
+test('a dead connection is noticed by asking the server', () => {
+  const at = (now, more) => connectionCheck({ now, open: true, started: 0, heard: 0, asked: 0, ...more });
+  assert.equal(at(100000, { heard: 90000 }), 'ok');                       // heard from it lately
+  assert.equal(at(105000, { heard: 90000 }), 'ask');                      // quiet for 15 s
+  assert.equal(at(109000, { heard: 90000, asked: 105000 }), 'ok');        // give it a moment
+  assert.equal(at(110000, { heard: 90000, asked: 105000 }), 'lost');      // no answer in 5 s
+  assert.equal(at(110000, { heard: 105100, asked: 105000 }), 'ok');       // it answered
+  assert.equal(at(9000, { open: false }), 'ok');                          // still connecting
+  assert.equal(at(10000, { open: false }), 'lost');
 });

@@ -33,6 +33,10 @@ struct table_config{
                                      // cards this long before folding (0 = folds at once)
   int seat_hold_seconds = 600; // a player gone this long gives up the seat between hands;
                                // the chips are kept for them (0 = the seat waits for ever)
+  int idle_after_timeouts = 2; // a person who runs out of time this often in a row sits out
+                               // until they do something (0 = never; bots never do)
+  int host_idle_seconds = 60;  // between hands: a host silent this long can be replaced by
+                               // whoever deals (0 = never)
   bool log_events = true;  // print events on the server console
   std::string history_path; // append every finished hand here as one JSON line ("" = off)
   unsigned seed = 0;       // 0 = shuffle at random; N = the same decks every run (bot matches, tests)
@@ -73,8 +77,15 @@ struct hand_result_entry{
 //                         same name and token brings them back.
 //   {"type":"rebuy"}      out of chips: buy in again for the starting chips
 //   {"type":"kick","seat":2}   the host removes someone from the table
-//   The host is the first person to sit down; when they leave, or stay away
-//   longer than the grace period, the next person in seat order takes over.
+//   {"type":"back"}       sitting out after running out of time: deal me in again
+//                         (anything else but "leave" does that too)
+//   The host is the first person to sit down; when they leave, sit out, or stay
+//   away longer than the grace period, the next person in seat order takes over.
+//   A host who does nothing for a minute between hands ("host_idle" in the
+//   state) is replaced by the first person who deals, adds a bot, ...
+//   A join with the name and token of someone still connected is the same person
+//   on a new connection (a phone that changed networks): it takes the seat over,
+//   and the old connection gets {"type":"left","reason":"replaced"}.
 //   Only the host deals ("start") and adds or removes bots. With no person at
 //   the table (bots only) anyone may deal.
 //   {"type":"chat","text":"nice hand"}   say something to everyone at the table
@@ -140,6 +151,7 @@ class table: public observer{
     const std::string& host_name() const { return host; }
     int people_seated() const;   // people (not bots) with a seat, here or not
     int people_here() const;     // people connected right now
+    bool untouched() const { return seats.empty() && departed.empty() && hand_count == 0; }
     const table_config& settings() const { return config; }
 
     // Set a seat's chips between hands (tests; could back an admin command).
@@ -175,9 +187,10 @@ class table: public observer{
     json record;                        // the hand being played (see hand history)
     json last_record;                   // the last finished hand
 
-    // A proposal to end or restart the game while other people are here:
-    // it passes once every connected person agrees.
     std::string host;                   // name of the person who deals; "" = nobody
+    int64_t host_seen = 0;              // when the host last did something, or got something to do
+    bool host_idle_shown = false;       // what the last state said about it
+
     // People who left during this game, with what they had: they get it back
     // if they return (with their token), and the standings still count them.
     struct departed_player{
@@ -198,6 +211,8 @@ class table: public observer{
     static constexpr int CHAT_BURST = 5;            // messages ...
     static constexpr int CHAT_WINDOW_MS = 10000;    // ... in this long
 
+    // A proposal to end or restart the game while other people are here:
+    // it passes once every connected person agrees.
     std::string vote_kind;              // "" = none, "end" or "new"
     std::string vote_by;
     std::vector<std::string> vote_yes;
@@ -220,6 +235,8 @@ class table: public observer{
     void welcome(int client, int seat, const std::string& name, const std::string& token);
     bool leads(int seat, int client, const std::string& what);
     bool update_host();
+    bool host_is_idle() const;
+    void heard_from(int seat);
 
     // Game flow
     bool start_hand();
