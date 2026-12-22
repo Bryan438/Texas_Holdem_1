@@ -85,7 +85,8 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   always there; **Open a new table** picks a name, blinds (1/2, 2/5 or 5/10), starting chips
   (50, 100 or 200 big blinds) and, if you like, a password. Whoever opens a table sits down
   as its host. At most 20 tables are open at once; a table with nobody at it closes after
-  10 minutes (the main table never does).
+  10 minutes. The main table never does; once nothing has been connected to it for an hour
+  it starts afresh: no names, chips, bots or chat left from before.
 - You sit at one table at a time. **Leave** brings you back to the lobby; your chips at that
   table are kept for you as usual. A reload sits you down at the same table again.
 
@@ -96,9 +97,12 @@ the server itself: there is nothing else to start. (Bots in another terminal,
 - "Review last hand" shows the finished hand street by street.
 - **The host** is the first person to sit down (marked on their seat). Only the host deals,
   adds bots, and sends someone away with the × on their seat (a bot at once, a person after
-  a question; a person in a hand folds). When the host leaves, or is away longer than the
-  grace period, the next person in seat order takes over. With only bots at the table,
-  anyone may deal.
+  a question; a person in a hand folds). When the host leaves, sits out, or is away longer
+  than the grace period, the next person in seat order takes over. A host who does nothing
+  for a minute between hands holds nobody up either: whoever deals then is the new host.
+  With only bots at the table, anyone may deal.
+- **Not responding**: a person whose time runs out twice in a row sits out. They are not
+  dealt in and nobody waits for them; "I am back", or doing anything else, ends it.
 - **Add bots** (the host): pick a style (rl, equity, rules, calling, random) and how many.
   They join like anyone else, from the next hand if one is running, and wait a second
   before each move (`--bot-delay`).
@@ -107,7 +111,9 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   the token), and the hand log comes back with it. If that happens during a hand, your cards
   wait for you for 30 seconds (`--grace`). After 10 minutes away (`--hold-seat`) the seat
   goes to whoever wants it, between hands; coming back later still brings your chips, in a
-  new seat.
+  new seat. A phone that changes networks is back within about 20 seconds: the page notices
+  that the server has gone quiet, and the new connection takes the seat over from the old one. (So
+  does a second window with the same name; the first one goes back to the lobby.)
 - **End game** stops dealing and shows who is up and who is down; **Restart** puts everyone
   back on the starting chips. Either cancels the hand in progress and gives its bets back.
   When everyone else at the table is a bot it happens at once. With other people at the
@@ -158,7 +164,8 @@ closed it, or it stood empty for 10 minutes) everyone still at it gets `left` wi
 At a table (client -> server)
 ```jsonc
 {"type":"join","name":"Bryan"}
-{"type":"join","name":"Bryan","token":"..."}   // take your seat back after a disconnect
+{"type":"join","name":"Bryan","token":"..."}   // take your seat back after a disconnect,
+                                               // or from a connection that is dead but not noticed yet
 {"type":"join","name":"Robo","bot":true}       // a program, not a person (thbot says so)
 {"type":"start"}
 {"type":"action","action":"fold"}          // also "check", "call"
@@ -168,6 +175,7 @@ At a table (client -> server)
 {"type":"vote","agree":true}   // answer the open vote; every connected person must agree, one false drops it
 {"type":"leave"}      // get up: fold now if in a hand, the seat goes when it is over;
                       // joining again with the same name and token brings the chips back
+{"type":"back"}       // sitting out after two timeouts in a row: deal me in again
 {"type":"rebuy"}      // out of chips: the starting chips again, counted as bought in
 {"type":"add_bot","style":"rl","count":2}   // the host seats bots that the server plays itself
 {"type":"remove_bot","seat":3}              // the host, between hands: one of those bots goes
@@ -188,7 +196,10 @@ Server -> client
   seat whose player dropped out mid-hand, `solo` (ending or restarting needs nobody else),
   `vote` (`kind` end or new, `by`, `agreed`, `waiting`, `seconds_left`; null when none),
   `host` (the host's seat, -1 for none; only the host may `start`, add or remove bots and
-  `kick`), `starting_chips`, a seat's `rebuys`,
+  `kick`), `host_idle` (the host has not done anything for a minute between hands: whoever
+  does one of those is the host then), a seat's `idle` (sitting out after two timeouts in a
+  row; its `status` is `idle` too unless its cards are still in play),
+  `starting_chips`, a seat's `rebuys`,
   and after `end_game` `game_over` with `standings` (chips and net per player, best first;
   people who left during the game are in it with `left: true`)
 - `event` - a line for the game log: `text` is ready to print ("Bob raises to 20",
@@ -198,8 +209,9 @@ Server -> client
   (`not_your_turn`, `name_taken`, `table_full`, ...)
 - `hand_summary` - the hand that just ended: actions by street, board, showdown, winners;
   hole cards only for yourself and for hands shown at showdown
-- `left` - you are no longer seated (`reason`: `left`, `kicked`, or `closed` with the table); join
-  again to play
+- `left` - you are no longer seated (`reason`: `left`, `kicked`, `closed` with the table, or
+  `replaced`: the same name and token joined on another connection, which has the seat now);
+  join again to play
 - `chat` - someone at the table said something: `name`, `text`, and `phrase` for a quick
   phrase (`text` is then its English words). Only people at the same table get it; bots do
   not chat. A seat the host muted has `muted: true` in `state`
@@ -739,12 +751,16 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
   a seat given away keeping its owner's chips, a seat freed after 10 minutes away (between
   hands only, never a bot of the server's), people who left in the standings, buying in
   again only when out of chips and counted against you
+- people who do not respond: sitting out after two timeouts in a row and coming back, a hand
+  that does not wait for them, bots exempt, a silent host replaced by whoever deals, a new
+  connection taking the seat over with the token
 - the lobby: the main table listed on connecting, join without a table going to it, opening
   tables with their own blinds and chips (and refusing bad names, blinds, chips, passwords,
   a full lobby), private tables and their password never shown, one table at a time and the
   list again on leaving, a refused join staying in the lobby, tables playing independently,
   coming back to a seat after a dropped connection, the host's kick sending to the lobby,
-  empty tables closing after 10 minutes but never the main one, the console's kick by name
+  empty tables closing after 10 minutes but never the main one, which starts afresh after an
+  hour with nothing connected, the console's kick by name
   and table, hands saved with their table
 - bots added from the page: names, styles, the move delay, 25 whole hands that add up, seats
   for the next hand, a full table, removal only between hands and only of those bots, the

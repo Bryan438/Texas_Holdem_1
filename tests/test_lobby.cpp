@@ -254,6 +254,69 @@ TEST(the_main_table_frees_the_seats_of_people_long_gone){
   CHECK_EQ(h.tables(2)[0].value("seats", -1), 0);   // the lobby heard
 }
 
+// Last week's players, bots and chat are gone; a name is anyone's again.
+TEST(the_main_table_starts_afresh_after_an_hour_with_nobody_connected){
+  hall h;
+  h.now = 1000;
+  h.connect(1);
+  h.connect(9);
+  h.join(1, "Ann", lobby::MAIN);
+  h.send(1, {{"type", "add_bot"}, {"style", "rules"}});
+  h.send(1, {{"type", "chat"}, {"text", "bye"}});
+  h.l.on_disconnect(1);
+  h.l.tick();
+  h.now += 3599 * 1000;
+  h.l.tick();
+  h.connect(2);
+  h.join(2, "Ann", lobby::MAIN);
+  CHECK(h.error_code(2) == "name_left");           // still hers, with her chips
+  h.now += 1000;
+  h.l.tick();
+  CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 0);
+  CHECK_EQ(h.tables(9)[0].value("seats", -1), 0);  // the lobby heard
+  h.join(2, "Ann", lobby::MAIN);
+  CHECK_EQ(h.l.table_of(2), lobby::MAIN);
+  CHECK(h.last(2, "chat_history")["messages"].empty());
+  h.send(2, {{"type", "end_game"}});
+  CHECK_EQ(h.last(2, "state")["standings"].size(), 1);
+}
+
+TEST(the_main_table_is_kept_while_anything_is_connected_to_it){
+  hall h;
+  h.connect(1);
+  h.connect(2);
+  h.send(1, {{"type", "join"}, {"name", "Robo"}, {"bot", true}});
+  h.join(2, "Ann");
+  h.send(2, {{"type", "leave"}});
+  h.l.tick();
+  h.now += 7200 * 1000;
+  h.l.tick();
+  CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 1);   // a bot from elsewhere may be playing
+  h.l.on_disconnect(1);
+  h.l.tick();
+  h.now += 1800 * 1000;
+  h.l.tick();
+  h.connect(3);
+  h.join(3, "Bob");
+  h.l.tick();
+  h.now += 7200 * 1000;
+  h.l.tick();
+  CHECK_EQ(h.l.table_of(3), lobby::MAIN);
+}
+
+TEST(a_connection_that_took_a_seat_over_sends_the_old_one_to_the_lobby){
+  hall h;
+  h.connect(1);
+  h.join(1, "Ann");
+  std::string token = h.last(1, "welcome").value("token", "");
+  h.connect(2);
+  h.send(2, {{"type", "join"}, {"name", "Ann"}, {"token", token}});
+  CHECK_EQ(h.l.table_of(2), lobby::MAIN);
+  CHECK_EQ(h.l.table_of(1), -1);
+  h.l.on_disconnect(1);
+  CHECK(h.l.find(lobby::MAIN)->seat(0).connected);
+}
+
 TEST(the_console_kicks_by_name_and_table){
   hall h;
   h.connect(1);

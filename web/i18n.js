@@ -38,6 +38,7 @@ const STRINGS = {
     'password.title': '{name} needs a password',
     'password.button': 'Sit down',
     'left.closed': 'That table closed.',
+    'left.replaced': 'You sat down in another window or on another connection. The game goes on there.',
     'conn.connecting': 'Connecting…',
     'conn.online': 'Connected',
     'conn.offline': 'Connection lost, trying again…',
@@ -61,6 +62,7 @@ const STRINGS = {
     'status.folded': 'Folded',
     'status.allin': 'All-in',
     'status.sitting_out': 'Plays next hand',
+    'status.idle': 'Away',
     'status.disconnected': 'Disconnected',
     'status.busted': 'Out of chips',
     'status.left': 'Left',
@@ -90,6 +92,9 @@ const STRINGS = {
     'standings.left': 'left',
     'rebuy': 'Buy in again ({n})',
     'start.host': 'Waiting for {name}, the host, to deal',
+    'start.host.idle': '{name} is not responding. Deal, and you become the host',
+    'idle.line': 'You ran out of time twice, so you are sitting out',
+    'idle.back': 'I am back',
     'over.title': 'Game over',
     'over.line': 'This game is over.',
     'over.show': 'Show results',
@@ -200,6 +205,10 @@ const STRINGS = {
     'event.kicked': '{name} was removed by the server',
     'event.kicked.by': '{name} was removed by {by}',
     'event.host': '{name} is now the host: they deal and look after the bots',
+    'event.host_taken': '{name} takes over as host: {from} is not responding',
+    'event.idle': '{name} is not responding and sits out until they are back',
+    'event.back': '{name} is back',
+    'event.back.next': '{name} is back (plays from the next hand)',
     'event.returned': '{name} is back with {amount} chips',
     'event.returned.next': '{name} is back with {amount} chips (plays from the next hand)',
     'event.rebuy': '{name} buys in again for {amount} chips',
@@ -307,6 +316,7 @@ const STRINGS = {
     'password.title': '{name} 需要密码',
     'password.button': '坐下',
     'left.closed': '这张桌已经关了。',
+    'left.replaced': '你在另一个窗口或连接里坐下了，牌局在那边继续。',
     'conn.connecting': '正在连接…',
     'conn.online': '已连接',
     'conn.offline': '连接断开，正在重试…',
@@ -330,6 +340,7 @@ const STRINGS = {
     'status.folded': '已弃牌',
     'status.allin': '全下',
     'status.sitting_out': '下一手参与',
+    'status.idle': '暂离',
     'status.disconnected': '已掉线',
     'status.busted': '没有筹码',
     'status.left': '已离开',
@@ -359,6 +370,9 @@ const STRINGS = {
     'standings.left': '已离开',
     'rebuy': '补码（{n}）',
     'start.host': '等待房主 {name} 发牌',
+    'start.host.idle': '房主 {name} 没有反应，你可以发牌并接任房主',
+    'idle.line': '你连续两次超时，已暂离，回来后再给你发牌',
+    'idle.back': '我回来了',
     'over.title': '牌局结束',
     'over.line': '这一场已经结束。',
     'over.show': '查看战绩',
@@ -469,6 +483,10 @@ const STRINGS = {
     'event.kicked': '{name} 被服务器移出了牌桌',
     'event.kicked.by': '{name} 被 {by} 移出了牌桌',
     'event.host': '{name} 现在是房主：负责发牌和管理机器人',
+    'event.host_taken': '{from} 没有反应，{name} 接任房主',
+    'event.idle': '{name} 没有反应，先暂离，回来后再发牌',
+    'event.back': '{name} 回来了',
+    'event.back.next': '{name} 回来了（下一手参与）',
     'event.returned': '{name} 回来了，带着 {amount} 筹码',
     'event.returned.next': '{name} 回来了，带着 {amount} 筹码（下一手参与）',
     'event.rebuy': '{name} 补码 {amount}',
@@ -565,7 +583,7 @@ export function handName(lang, hand) {
 export function eventKey(event) {
   if (!event || typeof event.kind !== 'string') return null;
   let key = 'event.' + event.kind;
-  if (['joined', 'bot_added', 'returned'].includes(event.kind) && event.next_hand) key += '.next';
+  if (['joined', 'bot_added', 'returned', 'back'].includes(event.kind) && event.next_hand) key += '.next';
   else if (event.kind === 'kicked' && event.by) key += '.by';
   else if (event.kind === 'disconnected' && event.grace) key += '.grace';
   else if (event.kind === 'win' && event.hand) key += '.hand';

@@ -84,6 +84,12 @@ void table::on_message(int client, const std::string& line){
     send_error(client, "join the table first", "join_first");
     return;
   }
+  if(type != "leave"){
+    heard_from(seat_of(client));
+  }
+  if(type == "back"){
+    return;    // that was all
+  }
   if(type == "start"){
     handle_start(client);
   }
@@ -206,19 +212,27 @@ void table::handle_join(int client, const json& msg){
                    "name_leaving");
         return;
       }
-      if(seats[i]->connected){
+      std::string token = msg.contains("token") && msg["token"].is_string() ? msg["token"].get<std::string>() : "";
+      if(seats[i]->connected && token != seats[i]->token){
         send_error(client, "name \"" + name + "\" is taken", "name_taken");
         return;
       }
-      std::string token = msg.contains("token") && msg["token"].is_string() ? msg["token"].get<std::string>() : "";
       if(token != seats[i]->token){
         send_error(client, "name \"" + name + "\" belongs to a player who disconnected; "
                            "only their client can take the seat back", "name_reserved");
         return;
       }
+      // Still connected, as far as we know: a phone that changed networks is back
+      // before the old connection was seen to be dead. The new one counts.
+      int old = seats[i]->connected ? seats[i]->socket : -1;
       seats[i]->socket = client;
       seats[i]->connected = true;
       seats[i]->away_until = 0;   // back in time: the hand goes on with their cards
+      seats[i]->timeouts = 0;
+      seats[i]->idle = false;
+      if(old >= 0){
+        send(old, {{"type", "left"}, {"reason", "replaced"}});
+      }
       welcome(client, (int)i, name, token);
       event(name + " reconnected", {{"kind", "reconnected"}, {"name", name}});
       broadcast_state();
@@ -567,7 +581,7 @@ bool table::check_vote(){
 // dropped a moment ago (a reloaded page must not count as a yes). Someone
 // gone for longer than the time to come back no longer holds a vote up.
 bool table::votes(const player& p) const{
-  if(p.bot || p.leaving){
+  if(p.bot || p.leaving || p.idle){
     return false;
   }
   return p.connected || now_ms() - p.gone_since < config.disconnect_grace_seconds * 1000LL;
@@ -644,8 +658,45 @@ bool table::leads(int s, int client, const std::string& what){
   if(host.empty() || seats[s]->name == host){
     return true;
   }
+  if(!seats[s]->bot && host_is_idle()){
+    const std::string name = seats[s]->name, before = host;
+    host = name;
+    host_seen = now_ms();
+    event(name + " takes over as host: " + before + " is not responding",
+          {{"kind", "host_taken"}, {"name", name}, {"from", before}});
+    broadcast_state();
+    return true;
+  }
   send_error(client, "only the host (" + host + ") can " + what, "not_host");
   return false;
+}
+
+// Between hands everyone waits for the host to deal. One who has not done
+// anything for a while must not hold up the others, if there are any.
+bool table::host_is_idle() const{
+  if(config.host_idle_seconds <= 0 || host.empty() || current_stage != WAITING || next_hand_at > 0 ||
+     now_ms() - host_seen < config.host_idle_seconds * 1000LL){
+    return false;
+  }
+  return std::any_of(seats.begin(), seats.end(), [this](const std::unique_ptr<player>& p){
+    return p->connected && !p->bot && !p->leaving && !p->idle && p->name != host;
+  });
+}
+
+// Someone did something: they are there after all.
+void table::heard_from(int s){
+  player& p = *seats[s];
+  p.timeouts = 0;
+  if(p.name == host){
+    host_seen = now_ms();
+  }
+  if(p.idle){
+    p.idle = false;
+    bool later = current_stage != WAITING && !p.in_hand;
+    event(p.name + " is back" + (later ? " (plays from the next hand)" : ""),
+          {{"kind", "back"}, {"name", p.name}, {"next_hand", later}});
+    broadcast_state();
+  }
 }
 
 // Keep a host while someone could be one: the host stays while they are here
@@ -659,7 +710,7 @@ bool table::update_host(){
   }
   std::string next;
   for(const auto& p : seats){
-    if(p->connected && !p->bot && !p->leaving){
+    if(p->connected && !p->bot && !p->leaving && !p->idle){
       next = p->name;
       break;
     }
@@ -668,6 +719,7 @@ bool table::update_host(){
     return false;
   }
   host = next;
+  host_seen = now_ms();
   if(!next.empty()){
     event(next + " is now the host: they deal and look after the bots", {{"kind", "host"}, {"name", next}});
   }
@@ -707,6 +759,7 @@ static const std::pair<const char*, const char*> CHAT_PHRASES[] = {
 // Seated now: the seat, the name, the secret to come back with, and what has
 // been said here so far.
 void table::welcome(int client, int seat, const std::string& name, const std::string& token){
+  host_seen = now_ms();   // someone new to deal to: the host gets a moment to notice
   send(client, {{"type", "welcome"}, {"seat", seat}, {"name", name}, {"token", token}});
   send(client, {{"type", "chat_history"}, {"messages", json(chat_log)}});
 }
@@ -932,7 +985,7 @@ std::string table::roster() const{
   for(size_t i = 0; i < seats.size(); i++){
     const player& p = *seats[i];
     std::string what = p.house ? "bot (" + p.style + ")" : p.bot ? "bot" : "person";
-    std::string where = p.leaving ? "leaving" : p.connected ? "here" : "disconnected";
+    std::string where = p.leaving ? "leaving" : !p.connected ? "disconnected" : p.idle ? "not responding" : "here";
     char line[160];
     snprintf(line, sizeof(line), "  %2zu  %-24s %6d chips  %-14s %s\n",
              i, p.name.c_str(), p.stack, what.c_str(), where.c_str());
@@ -953,6 +1006,7 @@ void table::cancel_hand(){
   }
   board_count = 0;
   current_stage = WAITING;
+  host_seen = now_ms();
   turn = -1;
   current_bet = 0;
   next_hand_at = 0;
@@ -1075,11 +1129,14 @@ void table::tick(){
     if(free_abandoned_seats()){
       broadcast_state();
     }
+    if(host_is_idle() != host_idle_shown){
+      broadcast_state();   // the others may deal now
+    }
     if(next_hand_at > 0 && now_ms() >= next_hand_at){
       next_hand_at = 0;
       // Bots the server runs do not play on by themselves once every person has left.
       bool someone = std::any_of(seats.begin(), seats.end(), [](const std::unique_ptr<player>& p){
-        return p->connected && !p->house;
+        return p->connected && !p->house && !p->idle;
       });
       if(!someone){
         return;
@@ -1097,24 +1154,33 @@ void table::tick(){
     }
     return;
   }
-  if(turn < 0 || config.turn_seconds <= 0){
-    return;
-  }
-  if(now_ms() < turn_deadline){
+  if(turn < 0){
     return;
   }
   int s = turn;
   player& p = *seats[s];
-  event(p.name + " ran out of time", {{"kind", "timeout"}, {"name", p.name}});
+  // Whoever is sitting out may still hold cards from this hand: no more waiting.
+  bool waited = !p.idle;
+  if(waited && (config.turn_seconds <= 0 || now_ms() < turn_deadline)){
+    return;
+  }
+  if(waited){
+    event(p.name + " ran out of time", {{"kind", "timeout"}, {"name", p.name}});
+  }
   std::string error;
   apply_action(s, to_call(p) == 0 ? "check" : "fold", 0, error, "timeout");
+  if(waited && p.connected && !p.bot && config.idle_after_timeouts > 0 &&
+     ++p.timeouts >= config.idle_after_timeouts){
+    p.idle = true;
+    event(p.name + " is not responding and sits out until they are back", {{"kind", "idle"}, {"name", p.name}});
+  }
   continue_hand(s);
 }
 
 // ---------------------------------------------------------------- game flow
 
 bool table::start_hand(){
-  auto eligible = [](const player& p){ return p.connected && p.stack > 0; };
+  auto eligible = [](const player& p){ return p.connected && !p.idle && p.stack > 0; };
   int ready = std::count_if(seats.begin(), seats.end(), [&](const std::unique_ptr<player>& p){ return eligible(*p); });
   if(ready < 2){
     return false;
@@ -1412,6 +1478,7 @@ void table::finish_hand(){
   }
   reveal_cards = showdown;
   current_stage = WAITING;
+  host_seen = now_ms();
   turn = -1;
   current_bet = 0;
   purge_leavers();
@@ -1553,6 +1620,7 @@ json table::state_for(int viewer) const{
   }
   st["game_over"] = game_over;
   st["solo"] = alone_with_bots(viewer);   // ending or restarting needs nobody else's yes
+  st["host_idle"] = host_is_idle();       // anyone may deal, and becomes the host
   st["host"] = -1;
   for(size_t i = 0; i < seats.size(); i++){
     if(!host.empty() && seats[i]->name == host && !seats[i]->leaving){
@@ -1606,14 +1674,17 @@ json table::state_for(int viewer) const{
       status = "disconnected";
     }
     else if(current_stage != WAITING){
-      status = !p.dealt ? "sitting_out" : !p.in_hand ? "folded" : p.all_in ? "allin" : "active";
+      status = !p.dealt ? (p.idle ? "idle" : "sitting_out") : !p.in_hand ? "folded" : p.all_in ? "allin" : "active";
     }
     else{
-      status = p.stack > 0 ? "ready" : "busted";
+      status = p.idle ? "idle" : p.stack > 0 ? "ready" : "busted";
     }
 
     json s = {{"seat", (int)i}, {"name", p.name}, {"stack", p.stack}, {"bet", p.round_bet},
               {"total_bet", p.total_bet}, {"status", status}, {"bot", p.bot}};
+    if(p.idle){
+      s["idle"] = true;      // sitting out: also said while cards of theirs are in play
+    }
     if(p.rebuys > 0){
       s["rebuys"] = p.rebuys;
     }
@@ -1679,6 +1750,7 @@ json table::state_for(int viewer) const{
 
 void table::broadcast_state(){
   update_host();
+  host_idle_shown = host_is_idle();
   for(size_t i = 0; i < seats.size(); i++){
     if(seats[i]->connected){
       send(seats[i]->socket, state_for(i));

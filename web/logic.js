@@ -93,6 +93,15 @@ export function toCall(state) {
   return Math.max(0, Math.min((state.current_bet || 0) - (me.bet || 0), me.stack));
 }
 
+// Is the connection still alive? A phone that went from Wi-Fi to 4G can hold a
+// dead one without being told. 'ask' = have the server say something, 'lost' =
+// it did not: connect again. Times in ms; `asked` is when we last asked.
+export function connectionCheck({ now, open, started, heard, asked }) {
+  if (!open) return now - started >= 10000 ? 'lost' : 'ok';
+  if (asked > heard) return now - asked >= 5000 ? 'lost' : 'ok';
+  return now - heard >= 15000 ? 'ask' : 'ok';
+}
+
 export function clampRaise(value, range) {
   const n = Math.round(Number(value));
   if (!Number.isFinite(n)) return range.min;

@@ -10,6 +10,8 @@
 struct lobby_limits{
   int max_tables = 20;          // tables open at once, the main table included
   int idle_close_seconds = 600; // a table nobody is at closes after this long (not the main one)
+  int main_reset_seconds = 3600; // the main table starts afresh once nothing has been connected
+                                 // to it for this long (0 = never)
 };
 
 // Several tables behind one server. A connection starts in the lobby: it sees
@@ -76,6 +78,7 @@ class lobby: public observer{
                    const std::string& password, bool permanent);
     // by: the person who closed it ("" = the server); why: for the server's log.
     void close_table(int id, const std::string& by = "", const std::string& why = "nobody was at it");
+    void renew(entry& e);
     void handle_close(int client, int id);
     void handle_create(int client, const json& msg);
     void handle_join(int client, const json& msg);

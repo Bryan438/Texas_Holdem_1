@@ -4,7 +4,7 @@
 // draws whatever the last "state" message says.
 
 import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds, toCall } from './logic.js';
+         boardOn, formatChips, formatSeconds, toCall, connectionCheck } from './logic.js';
 import { translate, hasString, handName, eventPieces, errorText } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -26,6 +26,9 @@ const S = {
   lang: remembered(localStorage, 'th.lang') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'),
   ws: null,
   online: false,
+  started: 0,        // when we began to connect, last heard from the server,
+  heard: 0,          // and last asked it for a sign of life (ms)
+  asked: 0,
   wasOnline: false,
   joined: false,
   wantName: remembered(sessionStorage, 'th.name') || '',   // set: join as soon as connected
@@ -121,7 +124,11 @@ function connect() {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${scheme}://${location.host}/ws`);
   S.ws = ws;
+  S.started = Date.now();
   ws.onopen = () => {
+    if (S.ws !== ws) return;
+    S.heard = Date.now();
+    S.asked = 0;
     S.online = true;
     S.wasOnline = true;
     renderConnection();
@@ -134,17 +141,39 @@ function connect() {
     }
   };
   ws.onmessage = (message) => {
+    if (S.ws !== ws) return;   // given up on: a newer connection is in charge
+    S.heard = Date.now();
     let data;
     try { data = JSON.parse(message.data); } catch { return; }
     if (data && typeof data === 'object') onMessage(data);
   };
-  ws.onclose = () => {
-    if (S.ws !== ws) return;
-    S.ws = null;
-    S.online = false;
-    renderConnection();
-    setTimeout(connect, 2000);   // the seat is kept: rejoining with the token takes it back
-  };
+  ws.onclose = () => lostConnection(ws);
+}
+
+function lostConnection(ws) {
+  if (S.ws !== ws) return;
+  S.ws = null;
+  S.online = false;
+  renderConnection();
+  setTimeout(connect, 2000);   // the seat is kept: rejoining with the token takes it back
+}
+
+// The browser may take minutes to notice that a connection is dead. Ask the
+// server for the list of tables when it has been quiet; no answer, no connection.
+function checkConnection() {
+  const ws = S.ws;
+  if (!ws) return;
+  const now = Date.now();
+  const verdict = connectionCheck({ now, open: ws.readyState === WebSocket.OPEN,
+                                    started: S.started, heard: S.heard, asked: S.asked });
+  if (verdict === 'ask') {
+    S.asked = now;
+    send({ type: 'list_tables' });
+  }
+  else if (verdict === 'lost') {
+    lostConnection(ws);
+    ws.close();
+  }
 }
 
 function send(message) {
@@ -246,7 +275,8 @@ function onMessage(m) {
     S.bubbles.clear();
     closeSheet();
     S.wasOver = false;
-    S.joinError = m.reason === 'closed' ? (m.by === S.wantName ? null   // we closed it ourselves
+    S.joinError = m.reason === 'replaced' ? { text: t('left.replaced') }
+                : m.reason === 'closed' ? (m.by === S.wantName ? null   // we closed it ourselves
                                            : { text: m.by ? t('left.closed.by', { by: m.by }) : t('left.closed') })
                 : m.reason !== 'kicked' ? null
                 : { text: m.by ? t('left.kicked.by', { by: m.by }) : t('left.kicked') };
@@ -255,8 +285,9 @@ function onMessage(m) {
     renderScreen();
   }
   else if (m.type === 'lobby') {
+    const news = JSON.stringify(m) !== JSON.stringify(S.lobby);
     S.lobby = m;
-    if (!S.joined) renderLobby();
+    if (!S.joined && news) renderLobby();
   }
   else if (m.type === 'table_created') {
     // We asked for it: sit down there, as its host.
@@ -510,7 +541,7 @@ function renderSeats(st) {
     const mine = seat.seat === st.you;
     // Disconnected in the middle of a hand: still holding cards, for a while.
     const away = live && seat.reconnect_in != null;
-    const out = !away && ['folded', 'sitting_out', 'disconnected', 'busted', 'left'].includes(seat.status);
+    const out = !away && ['folded', 'sitting_out', 'idle', 'disconnected', 'busted', 'left'].includes(seat.status);
     const holding = live && (seat.status === 'active' || seat.status === 'allin' || away);
 
     let cards = [];
@@ -815,6 +846,13 @@ function renderActions(st) {
     return;
   }
 
+  // Ran out of time twice: not dealt in until they say they are here.
+  if (me && me.idle) {
+    fill(box, el('div', { class: 'status-line' }, t('idle.line')), el('div', { class: 'buttons' },
+      el('button', { class: 'primary', type: 'button', onclick: () => send({ type: 'back' }) }, t('idle.back'))));
+    return;
+  }
+
   // Out of chips: buy in again (it counts against you in the results).
   const busted = me && me.stack === 0 && !(st.stage !== 'waiting' && ['active', 'allin'].includes(me.status));
   const rebuy = busted
@@ -824,11 +862,14 @@ function renderActions(st) {
 
   if (st.stage === 'waiting') {
     const ready = st.seats.filter((seat) => seat.status === 'ready').length;
-    // Only the host deals and adds bots (anyone, when there is no host).
-    const leads = st.host == null || st.host < 0 || st.host === st.you;
+    // Only the host deals and adds bots (anyone, when there is no host, or
+    // when the host does not respond: whoever does it is the host then).
+    const absent = Boolean(st.host_idle) && st.host !== st.you;
+    const leads = st.host == null || st.host < 0 || st.host === st.you || absent;
     const host = st.seats[st.host];
     const line = st.next_hand_in != null ? el('div', { class: 'status-line', 'data-countdown': true })
                : busted ? el('div', { class: 'status-line' }, t('start.busted'))
+               : absent && host ? el('div', { class: 'status-line' }, t('start.host.idle', { name: host.name }))
                : ready < 2 ? el('div', { class: 'status-line' }, t('start.need'))
                : !leads && host ? el('div', { class: 'status-line' }, t('start.host', { name: host.name }))
                : null;
@@ -1347,4 +1388,6 @@ window.addEventListener('resize', () => {
 $('name').value = remembered(localStorage, 'th.name') || '';
 renderAll();
 setInterval(tick, 250);
+setInterval(checkConnection, 1000);
+window.addEventListener('online', () => { S.heard = S.asked = 0; });   // another network, perhaps: ask now
 connect();

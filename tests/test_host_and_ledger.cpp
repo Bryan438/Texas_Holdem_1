@@ -291,3 +291,190 @@ TEST(buying_in_again_only_when_out_of_chips_and_counted){
   h.send(harness::client(1), {{"type", "rebuy"}});
   CHECK(h.error_code(harness::client(1)) == "game_over");
 }
+
+// ---------------------------------------------------------------- people who do not respond
+
+// A phone that went from Wi-Fi to 4G: the server still believes in the old connection.
+TEST(a_new_connection_with_the_token_takes_the_seat_over){
+  hosted h;
+  h.start();
+  int turn = h.t.get_turn();
+  std::string name = h.t.seat(turn).name;
+  std::string token = h.token_of(harness::client(turn));
+  json cards = h.state(harness::client(turn))["seats"][turn]["cards"];
+
+  h.join(401, name);                                          // someone else is still refused
+  CHECK(h.error_code(401) == "name_taken");
+  h.join(402, name, "wrong");
+  CHECK(h.error_code(402) == "name_taken");
+
+  h.join(403, name, token);
+  CHECK_EQ(h.t.seat_of(403), turn);
+  CHECK_EQ(h.t.seat_count(), 3);
+  CHECK(h.state(403)["seats"][turn]["cards"] == cards);       // the same hand goes on
+  CHECK(h.last(harness::client(turn), "left").value("reason", "") == "replaced");
+  h.t.on_disconnect(harness::client(turn));                   // the old one ends at last: no matter
+  CHECK(h.t.seat(turn).connected);
+  h.send(403, {{"type", "action"}, {"action", "call"}});
+  CHECK(h.t.get_turn() != turn);
+}
+
+TEST(running_out_of_time_twice_in_a_row_sits_a_person_out){
+  hosted h(3, quiet_config(30));
+  auto time_out = [&h]{ h.now += 30 * 1000; h.t.tick(); };
+  h.start();                                                  // P0 deals and acts first
+  CHECK_EQ(h.t.get_turn(), 0);
+  h.act(0, "call");
+  time_out();                                                 // P1, small blind: folds
+  CHECK_EQ(h.t.seat(1).timeouts, 1);
+  CHECK(!h.t.seat(1).idle);
+  h.play_out();
+  h.start();                                                  // hand 2: P1 deals and acts first
+  CHECK_EQ(h.t.get_turn(), 1);
+  time_out();
+  CHECK(h.t.seat(1).idle);
+  CHECK(h.got_kind(harness::client(0), "idle"));
+  h.play_out();
+  CHECK(h.state(harness::client(0))["seats"][1].value("status", "") == "idle");
+
+  int chips = h.t.seat(1).stack;
+  h.start();                                                  // hand 3 goes on without P1
+  CHECK(!h.t.seat(1).dealt);
+  CHECK(h.state(harness::client(0))["seats"][1].value("status", "") == "idle");
+  h.play_out();
+  CHECK_EQ(h.t.seat(1).stack, chips);                         // no blinds either
+
+  h.send(harness::client(1), {{"type", "back"}});
+  CHECK(!h.t.seat(1).idle);
+  CHECK(h.got_kind(harness::client(0), "back"));
+  CHECK(h.last(harness::client(1), "error").is_null());
+  h.start();
+  CHECK(h.t.seat(1).dealt);
+}
+
+TEST(doing_anything_starts_the_count_again_and_brings_a_person_back){
+  hosted h(3, quiet_config(30));
+  h.start();
+  h.now += 30 * 1000;
+  h.t.tick();                                                 // P0 runs out of time
+  CHECK_EQ(h.t.seat(0).timeouts, 1);
+  h.send(harness::client(0), {{"type", "chat"}, {"text", "sorry"}});
+  CHECK_EQ(h.t.seat(0).timeouts, 0);
+  h.now += 30 * 1000;
+  h.t.tick();                                                 // P1 folds too: P2 wins
+  h.start();
+  h.now += 30 * 1000;
+  h.t.tick();
+  CHECK(h.t.seat(1).idle);
+  h.send(harness::client(1), {{"type", "chat"}, {"text", "here"}});
+  CHECK(!h.t.seat(1).idle);
+}
+
+// Checked on the flop, away on the turn: the river does not wait for them.
+TEST(a_hand_does_not_wait_for_someone_sitting_out){
+  hosted h(2, quiet_config(30));
+  h.start();
+  h.act(0, "call");
+  h.act(1, "check");                                          // the flop: P1 first
+  h.now += 30 * 1000;
+  h.t.tick();
+  h.act(0, "check");                                          // the turn
+  h.now += 30 * 1000;
+  h.t.tick();
+  CHECK(h.t.seat(1).idle);
+  h.act(0, "check");                                          // the river
+  CHECK_EQ(h.t.get_turn(), 1);
+  CHECK(h.state(harness::client(0))["seats"][1].value("status", "") == "active");   // cards still in play
+  CHECK(h.state(harness::client(0))["seats"][1].value("idle", false));
+  h.t.tick();                                                 // no time passes
+  CHECK_EQ(h.t.get_turn(), 0);
+  h.act(0, "check");
+  CHECK(h.t.get_stage() == WAITING);
+  CHECK_EQ(h.total_chips(), 400);
+}
+
+TEST(bots_that_run_out_of_time_are_still_dealt_in){
+  hosted h(2, quiet_config(30));
+  h.send(501, {{"type", "join"}, {"name", "Slow"}, {"bot", true}});
+  for(int hand = 0; hand < 4; hand++){
+    h.start();
+    for(int guard = 0; guard < 50 && h.t.get_stage() != WAITING; guard++){
+      int s = h.t.get_turn();
+      if(s == 2){
+        h.now += 30 * 1000;
+        h.t.tick();
+      }
+      else{
+        h.act(s, h.t.get_current_bet() > h.t.seat(s).round_bet ? "call" : "check");
+      }
+    }
+  }
+  CHECK(h.t.seat(2).dealt);
+  CHECK(!h.t.seat(2).idle);
+}
+
+TEST(someone_sitting_out_is_no_host_and_holds_up_no_vote){
+  hosted h(3, quiet_config(30));
+  h.start();
+  h.act(0, "call");
+  h.act(1, "call");
+  h.act(2, "check");
+  for(int street = 0; street < 2; street++){                  // P0, the host, sleeps through two streets
+    h.act(1, "check");
+    h.act(2, "check");
+    h.now += 30 * 1000;
+    h.t.tick();
+  }
+  CHECK(h.t.seat(0).idle);
+  CHECK(h.host_name(harness::client(1)) == "P1");
+  h.send(harness::client(1), {{"type", "end_game"}});
+  h.vote(harness::client(2), true);                           // P0 is not asked
+  CHECK(h.state(harness::client(1)).value("game_over", false));
+}
+
+TEST(anyone_may_deal_when_the_host_does_nothing_for_a_minute){
+  hosted h;
+  h.now += 59 * 1000;
+  h.t.tick();
+  h.send(harness::client(1), {{"type", "start"}});
+  CHECK(h.error_code(harness::client(1)) == "not_host");
+  CHECK(!h.state(harness::client(1)).value("host_idle", true));
+  h.now += 1000;
+  h.t.tick();
+  CHECK(h.state(harness::client(1)).value("host_idle", false));   // the pages hear about it
+  h.send(harness::client(1), {{"type", "start"}});
+  CHECK(h.t.get_stage() == PREFLOP);
+  CHECK(h.host_name(harness::client(2)) == "P1");
+  CHECK(h.got_kind(harness::client(2), "host_taken"));
+  CHECK(!h.state(harness::client(2)).value("host_idle", true));
+}
+
+TEST(a_host_who_does_something_or_has_nobody_waiting_stays_host){
+  hosted h(2);
+  h.now += 50 * 1000;
+  h.send(harness::client(0), {{"type", "chat"}, {"text", "one moment"}});
+  h.now += 50 * 1000;
+  h.t.tick();
+  h.send(harness::client(1), {{"type", "start"}});
+  CHECK(h.error_code(harness::client(1)) == "not_host");
+
+  hosted alone(1);
+  alone.now += 3600 * 1000;
+  alone.t.tick();
+  CHECK(!alone.state(harness::client(0)).value("host_idle", true));
+  alone.join(401, "New");                                     // the host gets a moment to notice them
+  alone.send(401, {{"type", "start"}});
+  CHECK(alone.error_code(401) == "not_host");
+
+  h.start();                                                  // during a hand nobody waits for the host
+  h.now += 3600 * 1000;
+  CHECK(!h.state(harness::client(1)).value("host_idle", true));
+  h.play_out();
+  h.send(harness::client(1), {{"type", "start"}});
+  CHECK(h.t.get_stage() == WAITING);                          // the minute starts when the hand ends
+
+  h.send(501, {{"type", "join"}, {"name", "Robo"}, {"bot", true}});
+  h.now += 60 * 1000;
+  h.send(501, {{"type", "start"}});                           // a bot does not take over
+  CHECK(h.error_code(501) == "not_host");
+}

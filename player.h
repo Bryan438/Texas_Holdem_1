@@ -25,6 +25,11 @@ struct player{
   // clock, ms), then folded unless the player is back. 0 = not waiting.
   int64_t away_until = 0;
 
+  // Connected but not answering: turns that ran out in a row, and, after too
+  // many, sitting out (not dealt in, never waited for) until they do anything.
+  int timeouts = 0;
+  bool idle = false;
+
   // Per hand
   bool dealt = false;       // was dealt into the current/last hand
   bool in_hand = false;     // dealt and not folded
