@@ -877,6 +877,30 @@ void table::purge_leavers(){
   }
 }
 
+// Between hands: whoever lost the connection and has been gone too long gives
+// up the seat, as if they had left. Their token still brings the chips back.
+// True when a seat went.
+bool table::free_abandoned_seats(){
+  if(config.seat_hold_seconds <= 0){
+    return false;
+  }
+  // Never sooner than the time to come back, while they still have a say.
+  int64_t hold = std::max(config.seat_hold_seconds, config.disconnect_grace_seconds) * 1000LL;
+  bool freed = false;
+  for(int i = (int)seats.size() - 1; i >= 0; i--){
+    const player& p = *seats[i];
+    if(p.connected || now_ms() - p.gone_since < hold){
+      continue;
+    }
+    const std::string name = p.name;
+    erase_seat(i);
+    event(name + " has been away too long: the seat is free, the chips are kept",
+          {{"kind", "seat_freed"}, {"name", name}});
+    freed = true;
+  }
+  return freed;
+}
+
 bool table::kick(const std::string& name, std::string& error){
   for(int i = 0; i < (int)seats.size(); i++){
     if(seats[i]->name == name && !seats[i]->leaving){
@@ -1048,6 +1072,9 @@ void table::tick(){
     }
   }
   if(current_stage == WAITING){
+    if(free_abandoned_seats()){
+      broadcast_state();
+    }
     if(next_hand_at > 0 && now_ms() >= next_hand_at){
       next_hand_at = 0;
       // Bots the server runs do not play on by themselves once every person has left.

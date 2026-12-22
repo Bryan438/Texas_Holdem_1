@@ -182,6 +182,98 @@ TEST(a_disconnected_players_seat_given_away_keeps_their_chips){
   CHECK_EQ(h.t.seat(h.seat_named("P1")).stack, 80);
 }
 
+// The default: ten minutes away and the seat is free.
+TEST(a_seat_is_freed_after_ten_minutes_away_and_the_chips_are_kept){
+  hosted h;
+  h.p0_takes_from_p1(120);
+  std::string token = h.token_of(harness::client(1));
+  h.t.on_disconnect(harness::client(1));
+  h.now += 599 * 1000;
+  h.t.tick();
+  CHECK(h.seat_named("P1") >= 0);
+  h.now += 1000;
+  h.t.tick();
+  CHECK(h.seat_named("P1") < 0);
+  CHECK_EQ(h.t.seat_count(), 2);
+  CHECK(h.got_kind(harness::client(0), "seat_freed"));
+  CHECK_EQ(h.state(harness::client(0))["seats"].size(), 2);   // everyone sees it go
+  CHECK_EQ(h.state(harness::client(2)).value("you", -1), 1);  // P2 moved up a seat
+
+  h.join(401, "P1");                               // still nobody else's name or chips
+  CHECK(h.error_code(401) == "name_left");
+  h.join(harness::client(1), "P1", token);
+  CHECK_EQ(h.t.seat(h.seat_named("P1")).stack, 80);
+}
+
+TEST(coming_back_in_time_keeps_the_seat_and_starts_the_wait_again){
+  hosted h;
+  std::string token = h.token_of(harness::client(1));
+  h.t.on_disconnect(harness::client(1));
+  h.now += 500 * 1000;
+  h.t.tick();
+  h.join(harness::client(1), "P1", token);
+  h.now += 3600 * 1000;                            // here, however long: nothing happens
+  h.t.tick();
+  CHECK_EQ(h.seat_named("P1"), 1);
+  h.t.on_disconnect(harness::client(1));
+  h.now += 500 * 1000;
+  h.t.tick();
+  CHECK_EQ(h.seat_named("P1"), 1);
+  h.now += 100 * 1000;
+  h.t.tick();
+  CHECK(h.seat_named("P1") < 0);
+}
+
+TEST(a_seat_is_freed_only_once_the_hand_is_over){
+  table_config c = quiet_config(0);                // no turn limit: the hand can last
+  hosted h(4, c);
+  h.start();
+  int gone = h.t.get_turn();
+  std::string name = h.t.seat(gone).name;
+  h.t.on_disconnect(harness::client(gone));        // folds, the others play on
+  h.now += 3600 * 1000;
+  h.t.tick();
+  CHECK(h.t.get_stage() != WAITING);
+  CHECK_EQ(h.t.seat_count(), 4);
+  h.play_out();
+  h.t.tick();
+  CHECK_EQ(h.t.seat_count(), 3);
+  CHECK(h.seat_named(name) < 0);
+  CHECK_EQ(h.total_chips(), 600);                  // they had put nothing in
+  h.send(harness::client(h.t.seat(0).socket - 101), {{"type", "start"}});
+  CHECK(h.t.get_stage() != WAITING);               // and the next hand is dealt
+}
+
+TEST(freeing_seats_leaves_bots_alone_and_can_be_turned_off){
+  hosted h(2);
+  h.send(harness::client(0), {{"type", "add_bot"}, {"style", "rules"}});
+  h.now += 3600 * 1000;
+  h.t.tick();
+  CHECK_EQ(h.t.seat_count(), 3);                   // the bot has no connection, but is here
+
+  table_config c = quiet_config();
+  c.seat_hold_seconds = 0;
+  hosted never(2, c);
+  never.t.on_disconnect(harness::client(1));
+  never.now += 24 * 3600 * 1000LL;
+  never.t.tick();
+  CHECK_EQ(never.t.seat_count(), 2);
+}
+
+TEST(a_seat_is_never_freed_before_the_time_to_come_back_is_up){
+  table_config c = quiet_config();
+  c.disconnect_grace_seconds = 60;
+  c.seat_hold_seconds = 10;
+  hosted h(3, c);
+  h.t.on_disconnect(harness::client(1));
+  h.now += 59 * 1000;
+  h.t.tick();
+  CHECK_EQ(h.t.seat_count(), 3);
+  h.now += 1000;
+  h.t.tick();
+  CHECK_EQ(h.t.seat_count(), 2);
+}
+
 TEST(buying_in_again_only_when_out_of_chips_and_counted){
   hosted h(2);
   h.send(harness::client(1), {{"type", "rebuy"}});

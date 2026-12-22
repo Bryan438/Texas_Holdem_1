@@ -47,6 +47,7 @@ make                      # builds ./thserver, ./thstats, ./thbot, ./thmatch, ./
 ./thserver --next-hand 10 # optional: start the next hand by itself 10 s after the last one
 ./thserver --bot-delay 2  # bots added from the web page think 2 s before each move (default 1)
 ./thserver --grace 60     # a player who disconnects mid-hand has 60 s to come back (default 30, 0 = folds at once)
+./thserver --hold-seat 300 # a player gone for 5 minutes gives up the seat (default 600 s, 0 = never)
 ./thserver --history game.jsonl     # save hands to game.jsonl (default hands.jsonl)
 ./thserver --no-history   # do not save hands
 ./thserver --verbose      # also print every message sent and received
@@ -104,7 +105,9 @@ the server itself: there is nothing else to start. (Bots in another terminal,
 - English and Chinese; the button in the top right switches, and the choice is remembered.
 - Reloading the page or losing the connection takes your seat back by itself (the page keeps
   the token), and the hand log comes back with it. If that happens during a hand, your cards
-  wait for you for 30 seconds (`--grace`).
+  wait for you for 30 seconds (`--grace`). After 10 minutes away (`--hold-seat`) the seat
+  goes to whoever wants it, between hands; coming back later still brings your chips, in a
+  new seat.
 - **End game** stops dealing and shows who is up and who is down; **Restart** puts everyone
   back on the starting chips. Either cancels the hand in progress and gives its bets back.
   When everyone else at the table is a bot it happens at once. With other people at the
@@ -209,10 +212,12 @@ runs out of time checks if possible, otherwise folds. A player who disconnects d
 keeps their cards for 30 seconds (`--grace`; the turn timer still runs) and plays on if they
 are back by then, otherwise folds; a player who is all-in stays in the hand. They get their
 seat and chips back by joining again with the same name and their token; without the token
-nobody else can take that seat. A hand that is cancelled by `end_game` or `new_game` returns
-every bet and is not written to the history; after `end_game` nothing is dealt until a new
-game (a `start` from a person begins one). Each hand starts when a player
-sends `start`; with `--next-hand N` the next one starts by itself after N seconds instead.
+nobody else can take that seat. After 10 minutes away (`--hold-seat`) the seat is freed
+between hands and the chips are kept, as if they had left. A hand that is cancelled by
+`end_game` or `new_game` returns every bet and is not written to the history; after
+`end_game` nothing is dealt until a new game (a `start` from a person begins one). Each hand
+starts when a player sends `start`; with `--next-hand N` the next one starts by itself after N seconds
+instead.
 
 ## Hand history and stats
 Every finished hand is appended to `hands.jsonl`, one JSON object per line: start stacks,
@@ -731,7 +736,8 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
 - the host and chips that stay with a person: the first person (not a bot) is host, only
   they deal / add bots / kick, the host handed over on leaving or staying away but not on a
   reload, anyone deals at a bots-only table; chips back after leaving (only with the token),
-  a seat given away keeping its owner's chips, people who left in the standings, buying in
+  a seat given away keeping its owner's chips, a seat freed after 10 minutes away (between
+  hands only, never a bot of the server's), people who left in the standings, buying in
   again only when out of chips and counted against you
 - the lobby: the main table listed on connecting, join without a table going to it, opening
   tables with their own blinds and chips (and refusing bad names, blinds, chips, passwords,
