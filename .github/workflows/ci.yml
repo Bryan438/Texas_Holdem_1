@@ -10,18 +10,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS only on pull requests. GitHub sometimes has no macOS machine free and gives
+        # up after 15 minutes, which marked main as failed although the same code had just
+        # passed on its pull request.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Build server, stats tool and bots
-        run: make
+        run: make -j4
       - name: Short bot match
         run: |
           ./thmatch --hands 500 equity rules calling random
           ./thmatch --hands 500 rl equity rules calling
       - name: Run tests (AddressSanitizer + UBSan)
-        run: make test
+        run: make -j4 test
       - name: Web client tests
         run: make test-web
       - name: The server hands out the web page
