@@ -43,17 +43,40 @@ $(JSON_OBJS): %.o: %.cpp $(HEADERS) third_party/json.hpp
 %.o: %.cpp $(HEADERS)
 	$(CXX) $(CXXFLAGS) -c $<
 
-# Tests build with AddressSanitizer + UBSan so memory bugs fail loudly.
+# Tests build with AddressSanitizer + UBSan so memory bugs fail loudly. Every file has
+# an object of its own in tests/obj, so `make -j4 test` compiles four at a time.
 TEST_FLAGS = $(CXXFLAGS) -I. -fsanitize=address,undefined -fno-omit-frame-pointer
-TEST_SRCS = $(wildcard tests/*.cpp)
-
 TESTED = $(SRCS) stats.cpp $(BOT) match.cpp rl_env.cpp
+TEST_OBJS = $(patsubst %.cpp,tests/obj/%.o,$(TESTED) $(wildcard tests/*.cpp))
 
-tests/run_tests: $(TEST_SRCS) $(TESTED) $(HEADERS) tests/test_framework.h third_party/json.hpp
-	$(CXX) $(TEST_FLAGS) -o $@ $(TEST_SRCS) $(TESTED)
+$(TEST_OBJS): tests/obj/%.o: %.cpp $(HEADERS) $(wildcard tests/*.h) third_party/json.hpp tests/obj/flags
+	@mkdir -p $(@D)
+	$(CXX) $(TEST_FLAGS) -c -o $@ $<
 
+# Written only when the compiler or the flags change: then everything is compiled again.
+tests/obj/flags: FORCE
+	@mkdir -p $(@D)
+	@test "$$(cat $@ 2>/dev/null)" = '$(CXX) $(TEST_FLAGS)' || echo '$(CXX) $(TEST_FLAGS)' > $@
+
+tests/run_tests: $(TEST_OBJS)
+	$(CXX) $(TEST_FLAGS) -o $@ $^
+
+# `make -j4 test` runs these parts at the same time: each of the slowest tests, and all
+# the others together. No test can be left out: a test not listed here is one of the
+# others. Part of a test's name is enough, as long as it fits that test only.
+SLOW_TESTS = rl_built_in_model bot_match_every_style bot_rules_beats bot_equity_beats
+TEST_PARTS = test-others $(SLOW_TESTS:%=test-%)
+
+# -k: when one part fails, the others still run.
 test: tests/run_tests
-	./tests/run_tests
+	@$(MAKE) --no-print-directory -k $(TEST_PARTS)
+	@echo "All tests passed"
+
+test-others: tests/run_tests
+	./tests/run_tests --except $(SLOW_TESTS)
+
+$(SLOW_TESTS:%=test-%): test-%: tests/run_tests
+	./tests/run_tests $*
 
 # The web client's logic and translations. Needs Node 18 or newer, nothing else.
 test-web:
@@ -61,5 +84,6 @@ test-web:
 
 clean:
 	rm -f *.o thserver thstats thbot thmatch thenv thdecide tests/run_tests
+	rm -rf tests/obj
 
-.PHONY: all test test-web clean
+.PHONY: all test $(TEST_PARTS) test-web clean FORCE

@@ -728,10 +728,14 @@ their statistics afresh, seeds 5 and 6), the others 2,000:
 ## Test
 ```bash
 make test       # builds and runs tests/run_tests with AddressSanitizer + UBSan
+make -j4 test   # the same, four jobs at a time: much faster
 make test-web   # the web client's logic and translations (needs Node 18+, nothing to install)
+
+./tests/run_tests pot_   # once built: only the tests with "pot_" in their name
 ```
-GitHub Actions runs the build and both sets of tests on Linux and macOS for every push and
-pull request, and checks that a freshly started server hands out the web page.
+GitHub Actions runs the build and both sets of tests on Linux and macOS for every pull
+request, and on Linux again when it is merged into main. It also checks that a freshly
+started server hands out the web page.
 
 Tests have no external dependencies (`tests/test_framework.h`). They cover:
 - hand ranking (`hand_evaluator.cpp`): every category, kickers, wheel straight, best 5 of 7

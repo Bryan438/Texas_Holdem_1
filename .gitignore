@@ -1,6 +1,7 @@
 thserver
 *.o
 tests/run_tests
+tests/obj/
 *.dSYM/
 hands.jsonl
 thstats
