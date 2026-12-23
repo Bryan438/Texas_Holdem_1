@@ -4,6 +4,7 @@
 #include <string>
 #include "test_framework.h"
 #include "table_harness.h"
+#include "bot.h"
 #include "stats.h"
 
 namespace {
@@ -82,19 +83,32 @@ TEST(disconnect_folds_when_the_time_is_up){
   h.start();
   int s = h.t.get_turn();
   int waiting = (s + 2) % 3;           // someone whose turn it is not
+  int left = 3 - s - waiting;
   h.t.on_disconnect(harness::client(waiting));
   h.t.on_disconnect(harness::client(s));
   h.now += 29999;
   h.t.tick();
   CHECK(h.t.seat(s).in_hand && h.t.seat(waiting).in_hand);
 
-  // Both are folded: that leaves one player, who wins the blinds.
+  // Only the one everybody waits for runs out of time.
   h.now += 1;
   h.t.tick();
   h.t.tick();
-  CHECK(!h.t.seat(s).in_hand && !h.t.seat(waiting).in_hand);
+  CHECK(!h.t.seat(s).in_hand);
+  CHECK(h.t.seat(waiting).in_hand);
+  CHECK_EQ(h.t.get_turn(), left);
+
+  // The other one has their own 30 s, from the moment it is their turn. With
+  // both folded, the last player wins the blinds.
+  h.act(left, "call");
+  CHECK_EQ(h.t.get_turn(), waiting);
+  h.now += 29999;
+  h.t.tick();
+  CHECK(h.t.seat(waiting).in_hand);
+  h.now += 1;
+  h.t.tick();
+  CHECK(!h.t.seat(waiting).in_hand);
   CHECK(h.t.get_stage() == WAITING);
-  int left = 3 - s - waiting;
   CHECK(h.got_event(harness::client(left), "P" + std::to_string(s) + " folds (disconnected)"));
   CHECK(h.got_event(harness::client(left), "P" + std::to_string(waiting) + " folds (disconnected)"));
   CHECK_EQ(h.total_chips(), 600);
@@ -106,6 +120,75 @@ TEST(disconnect_folds_when_the_time_is_up){
   CHECK_EQ(folds, 2);
   // Between hands nobody is shown as "coming back".
   CHECK(!h.last(harness::client(left), "state")["seats"][s].contains("reconnect_in"));
+}
+
+// A phone that locks itself while others think: nothing is lost, however long
+// they take, as long as it is back by the time it is their turn (or soon after).
+TEST(a_lost_connection_costs_nothing_before_your_turn){
+  harness h(3, with_grace(30));
+  h.start();
+  int s = h.t.get_turn();
+  int away = (s + 1) % 3, other = (s + 2) % 3;
+  std::string token = h.token_of(harness::client(away));
+  h.t.on_disconnect(harness::client(away));
+  json left = h.last(harness::client(other), "event");
+  CHECK(left.value("kind", "") == "disconnected");
+  CHECK_EQ(left.value("grace", 0), 30);
+  CHECK(left.value("later", false) == true);
+  CHECK(left.value("text", "") == "P" + std::to_string(away) +
+                                  " disconnected (30 s to come back once it is their turn)");
+
+  // Four minutes later they still hold their cards, and no clock runs.
+  h.now += 240000;
+  h.t.tick();
+  json seat = h.last(harness::client(other), "state")["seats"][away];
+  CHECK(h.t.seat(away).in_hand);
+  CHECK(seat["status"] == "disconnected");
+  CHECK(seat.value("in_hand", false) == true);
+  CHECK(!seat.contains("reconnect_in"));
+  // The bots count them as well: they may still win the pot.
+  CHECK_EQ(read_bot_view(h.last(harness::client(s), "state")).opponents, 2);
+
+  // Their turn: now the others wait.
+  h.act(s, "call");
+  seat = h.last(harness::client(other), "state")["seats"][away];
+  CHECK_EQ(seat.value("reconnect_in", -1), 30);
+  h.now += 20000;
+  h.join(250, "P" + std::to_string(away), token);
+  h.send(250, {{"type", "action"}, {"action", "call"}});
+  CHECK(h.t.seat(away).in_hand);
+  CHECK_EQ(h.t.get_turn(), other);
+  seat = h.last(harness::client(other), "state")["seats"][away];
+  CHECK(seat["status"] == "active");
+  CHECK(!seat.contains("in_hand") && !seat.contains("reconnect_in"));
+
+  // Gone again after the hand: nothing is in play any more.
+  h.act(other, "fold");
+  h.send(250, {{"type", "action"}, {"action", "check"}});
+  h.act(s, "fold");
+  CHECK(h.t.get_stage() == WAITING);
+  h.t.on_disconnect(250);
+  CHECK(!h.last(harness::client(other), "state")["seats"][away].contains("in_hand"));
+}
+
+// Timed out while away, but with nothing to pay: checked, and still in.
+TEST(the_clock_of_an_absent_player_stops_with_their_turn){
+  harness h(2, with_grace(60, 20));
+  h.start();
+  int first = h.t.get_turn(), second = 1 - first;
+  h.act(first, "call");
+  h.t.on_disconnect(harness::client(second));
+  h.now += 20000;
+  h.t.tick();
+  CHECK(h.t.get_stage() == FLOP);
+  CHECK(h.t.seat(second).in_hand);
+  CHECK_EQ(h.t.get_turn(), second);                // first to act after the flop: a new 60 s
+  CHECK_EQ(h.last(harness::client(first), "state")["seats"][second].value("reconnect_in", -1), 60);
+  h.now += 20000;
+  h.t.tick();
+  CHECK_EQ(h.t.get_turn(), first);
+  json seat = h.last(harness::client(first), "state")["seats"][second];
+  CHECK(!seat.contains("reconnect_in") && seat.value("in_hand", false));
 }
 
 TEST(disconnect_while_someone_else_decides_does_not_stop_the_hand){
@@ -135,6 +218,8 @@ TEST(all_in_player_who_disconnects_stays_in_the_hand){
 
   h.t.on_disconnect(harness::client(a));
   CHECK(!h.last(harness::client(c), "state")["seats"][a].contains("reconnect_in"));
+  CHECK(h.last(harness::client(c), "state")["seats"][a].value("in_hand", false));
+  CHECK_EQ(read_bot_view(h.last(harness::client(c), "state")).opponents_all_in, 2);
   h.now += 120000;
   h.t.tick();
   CHECK(h.t.seat(a).in_hand);

@@ -29,8 +29,12 @@ struct table_config{
   int next_hand_seconds = 0; // 0 = a player starts each hand with "start";
                              // N = start the next hand by itself after N seconds
   int bot_delay_ms = 1000;  // a bot the server runs waits this long before each move
-  int disconnect_grace_seconds = 30; // a player who disconnects during a hand keeps their
-                                     // cards this long before folding (0 = folds at once)
+  int runout_ms = 0;        // once nobody can bet any more (all-in) the hands are shown and the
+                            // rest of the board comes a street at a time, this far apart
+                            // (0 = all of it at once)
+  int disconnect_grace_seconds = 30; // a player who disconnects during a hand keeps their cards;
+                                     // once it is their turn, the others wait this long for
+                                     // them before they fold (0 = folds at once)
   int seat_hold_seconds = 600; // a player gone this long gives up the seat between hands;
                                // the chips are kept for them (0 = the seat waits for ever)
   int idle_after_timeouts = 2; // a person who runs out of time this often in a row sits out
@@ -101,6 +105,10 @@ struct hand_result_entry{
 //   {"type":"welcome","seat":0,"name":"Bryan","token":"..."}
 //     keep the token: it is needed to take the seat back after a disconnect
 //   {"type":"state", ...}   full table as this player may see it, after every change
+//     A seat with "in_hand": its player is gone, the cards are still in play;
+//     "reconnect_in": it is their turn, and everyone waits that many seconds.
+//     "turn" is -1 during a hand once nobody can bet any more: every hand still
+//     in is shown and the rest of the board comes a street at a time.
 //   {"type":"event","text":"Bob raises to 20","kind":"raise","name":"Bob","amount":20,"allin":false}
 //     text is ready to print; the other fields say the same for clients that
 //     word the line themselves (the web client, in two languages)
@@ -149,7 +157,10 @@ class table: public observer{
 
     // For the lobby's list of tables.
     const std::string& host_name() const { return host; }
+    // Do a seat or chips kept here belong to the player with this name and token?
+    bool holds_place(std::string name, const std::string& token) const;
     int people_seated() const;   // people (not bots) with a seat, here or not
+    int bots_seated() const;
     int people_here() const;     // people connected right now
     bool untouched() const { return seats.empty() && departed.empty() && hand_count == 0; }
     const table_config& settings() const { return config; }
@@ -176,9 +187,10 @@ class table: public observer{
     int turn = -1;
     int64_t turn_deadline = 0;
     int64_t next_hand_at = 0;           // 0 = no automatic start pending
+    int64_t runout_at = 0;              // nobody can bet any more: when the next street comes (0 = not so)
     int current_bet = 0;
     int last_raise_size = 0;
-    bool reveal_cards = false;          // showdown: everyone sees hands still in
+    bool reveal_cards = false;          // all-in or showdown: everyone sees the hands still in
     bool game_over = false;             // ended by a player: nothing is dealt until a new game
     int64_t bot_move_at = 0;            // when the house bot whose turn it is moves
     std::mt19937 bot_rng;               // the house bots' dice
@@ -247,6 +259,9 @@ class table: public observer{
     json summary_for(int viewer) const;
     void continue_hand(int from);
     void deal_next_street();
+    void begin_runout();
+    void run_out();
+    void return_uncalled();
     void finish_hand();
     void begin_turn(int seat);
     void fold_seat(int seat);
@@ -270,9 +285,12 @@ class table: public observer{
 
     int next_seat(int from, const std::function<bool(const player&)>& pred) const;
     bool needs_to_act(const player& p) const;
+    bool may_raise(const player& p) const;
+    bool settled(const player& p) const;
     int count_in_hand() const;
     int count_can_act() const;
     int to_call(const player& p) const;
+    std::string made_hand(const player& p) const;
 
     // Output
     json state_for(int viewer) const;

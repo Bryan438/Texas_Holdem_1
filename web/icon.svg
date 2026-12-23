@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="cloth" cx="50%" cy="38%" r="75%"><stop offset="0" stop-color="#3566bd"/><stop offset="1" stop-color="#152c54"/></radialGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset=".55" stop-color="#fff"/><stop offset="1" stop-color="#e6e9ef"/></linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#cloth)"/>
+  <rect x="15" y="8" width="34" height="48" rx="5" fill="url(#card)"/>
+  <path transform="translate(18.5 18) scale(.27)" fill="#1d1d1f" d="M50 4c6 15 44 34 44 60 0 13-10 21-21 21-7 0-13-3-17-8 1 8 4 14 9 19H35c5-5 8-11 9-19-4 5-10 8-17 8C16 85 6 77 6 64 6 38 44 19 50 4z"/>
+</svg>

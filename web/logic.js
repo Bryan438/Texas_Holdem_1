@@ -133,6 +133,9 @@ export function seatLine(state, seat, move) {
   const live = state.stage !== 'waiting';
   const line = (key, style = '', n = 0, hand = '') => ({ key, style, n, hand });
   if (live && seat.reconnect_in != null) return line('status.away', 'away', seat.reconnect_in);
+  // Everyone is all-in and the hands lie open: what each one makes so far.
+  if (live && seat.hand) return line('line.hand', seat.stack === 0 ? 'allin' : '', 0, seat.hand);
+  if (live && seat.in_hand) return line('status.' + seat.status, 'away');   // gone, their cards still in play
   if (seat.status === 'allin') return seat.bet > 0 ? line('action.allin', 'allin', seat.bet) : line('status.allin', 'allin');
   const won = live ? null : (state.result || []).find((r) => r.seat === seat.seat);
   if (won) return won.hand ? line('line.won.hand', 'won', won.amount, won.hand) : line('line.won', 'won', won.amount);
@@ -145,9 +148,10 @@ export function seatLine(state, seat, move) {
   return line('line.blinds', 'quiet', bigBlinds(seat.stack, state.blinds[1]));
 }
 
-// Not playing this hand, or no longer.
+// Not playing this hand, or no longer. (`in_hand`: they are gone, but their
+// cards are still in play.)
 export function isOut(seat) {
-  return ['folded', 'sitting_out', 'idle', 'disconnected', 'busted', 'left'].includes(seat.status);
+  return !seat.in_hand && ['folded', 'sitting_out', 'idle', 'disconnected', 'busted', 'left'].includes(seat.status);
 }
 
 // A stack in big blinds: whole ones, or one decimal when there are few left.
@@ -171,6 +175,41 @@ export function plateFit(plates, gap, least) {
     }
   });
   return Math.max(least, fit);
+}
+
+// On a low, narrow table the plates at the sides would lie over the cards in
+// the middle. Then all of those that reach in that far move out, so that they
+// still stand in line, but not past the table's edges. Their new middles.
+//   plates, board   middles and sizes in pixels: { x, y, width, height }
+//   gap             the room to leave between a plate and the board
+//   left, right     the edges
+export function clearOfBoard(plates, board, gap, left, right) {
+  const room = (plate) => (plate.width + board.width) / 2 + gap;
+  const reachesIn = (plate) => Math.abs(plate.x - board.x) > board.width / 2 && Math.abs(plate.x - board.x) < room(plate);
+  const level = (plate) => Math.abs(plate.y - board.y) < (plate.height + board.height) / 2 + gap;
+  if (!plates.some((plate) => reachesIn(plate) && level(plate))) return plates.map((plate) => plate.x);
+  return plates.map((plate) => !reachesIn(plate) ? plate.x
+    : plate.x < board.x ? Math.max(left + plate.width / 2, board.x - room(plate))
+    : Math.min(right - plate.width / 2, board.x + room(plate)));
+}
+
+// A table named after a player, whose name is cut short where the whole would
+// be longer than a table's name may be.
+//   words   the table's name for a player's name
+export function namedAfter(name, words, most) {
+  if (words(name).length <= most) return words(name);
+  const letters = [...name];
+  while (letters.length > 1 && words(letters.join('') + '…').length > most) letters.pop();
+  return words(letters.join('').trimEnd() + '…');
+}
+
+// Should the screen stay on by itself? A phone that locks cuts the connection.
+// So yes while a hand is going on at your table and for a few minutes after;
+// no once you are sitting out or the game is over.
+//   played   when a hand was last seen going on, or the page last touched (ms)
+export function screenStaysOn(state, now, played) {
+  const me = state && state.seats ? state.seats[state.you] : null;
+  return Boolean(me) && !me.idle && !state.game_over && now - played < 5 * 60 * 1000;
 }
 
 // Is the connection still alive? A phone that went from Wi-Fi to 4G can hold a

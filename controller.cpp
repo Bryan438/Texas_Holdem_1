@@ -25,8 +25,12 @@ static void usage(const char* program){
          "                  (default 0: someone types s to start each hand)\n"
          "  --bot-delay S   seconds a bot added from the web page waits before each move\n"
          "                  (default 1)\n"
-         "  --grace N       a player who disconnects during a hand keeps their cards for\n"
-         "                  N seconds before folding (default 30, 0 = folds at once)\n"
+         "  --runout S      once everyone is all-in, seconds between the hands being shown\n"
+         "                  and the flop, the turn, the river and the result\n"
+         "                  (default 2, 0 = everything at once)\n"
+         "  --grace N       a player who disconnects during a hand keeps their cards; once it\n"
+         "                  is their turn they have N seconds to come back before they fold\n"
+         "                  (default 30, 0 = folds at once)\n"
          "  --hold-seat N   a player gone for N seconds gives up the seat between hands;\n"
          "                  the chips are kept for them (default 600, 0 = never)\n"
          "  --history FILE  append every finished hand to FILE as JSON lines\n"
@@ -167,6 +171,7 @@ int main(int argc, char* argv[]){
   std::string web_root = (slash == std::string::npos ? "" : program.substr(0, slash + 1)) + "web";
   table_config config;
   config.history_path = "hands.jsonl";
+  config.runout_ms = 2000;
   bool verbose = getenv("TH_VERBOSE") != NULL;
   std::string bind_address, web_bind_address;
   bool trust_proxy = false;
@@ -226,6 +231,9 @@ int main(int argc, char* argv[]){
     else if(arg == "--bot-delay" && has_value){
       config.bot_delay_ms = number(argv[0], argv[++i]) * 1000;
     }
+    else if(arg == "--runout" && has_value){
+      config.runout_ms = number(argv[0], argv[++i]) * 1000;
+    }
     else if(arg == "--grace" && has_value){
       config.disconnect_grace_seconds = number(argv[0], argv[++i]);
     }
@@ -262,6 +270,7 @@ int main(int argc, char* argv[]){
   tp->limits.max_per_address = max_per_ip;
 
   lobby game(tp, config);
+  game.set_address_of([tp](int client){ return tp->limits.address_of(client); });
   tp->set_listener(&game);
   // Both ports must open, or there is no point running: say so and stop.
   if(!tp->start_with_thread(port)){

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cardParts, seatPosition, chipPlace, besideBoard, plateFit, lastMoves, seatLine, isOut, bigBlinds, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds, toCall, connectionCheck } from '../logic.js';
+         boardOn, formatChips, formatSeconds, toCall, connectionCheck, clearOfBoard, namedAfter, screenStaysOn } from '../logic.js';
 import { LANGUAGES, translate, handName, eventKey, eventPieces, errorText, allKeys } from '../i18n.js';
 
 test('cards are read from their two-letter codes', () => {
@@ -138,6 +138,49 @@ test('plates shrink just enough that no two of them touch', () => {
   }
 });
 
+test('plates at the sides make way for the cards in the middle', () => {
+  const at = (x, y, width = 80, height = 80) => ({ x, y, width, height });
+  const board = { x: 180, y: 150, width: 180, height: 40 };          // from 90 to 270
+  const clear = (...plates) => clearOfBoard(plates, board, 4, 0, 360);
+  // None of them over the board: nobody moves, however far they reach in.
+  assert.deepEqual(clear(at(180, 300), at(50, 50), at(310, 50)), [180, 50, 310]);
+  // One is: it moves out, just clear of the board, and so do the others that
+  // reach in as far, so that they still stand in line. Yours stays.
+  assert.deepEqual(clear(at(180, 300), at(50, 260), at(50, 120), at(310, 120), at(310, 260)), [180, 46, 46, 314, 314]);
+  assert.deepEqual(clear(at(180, 20), at(60, 120), at(20, 200)), [180, 46, 20]);
+  // Not past the edge of the table, even if a little stays covered.
+  assert.deepEqual(clear(at(60, 150, 100), at(300, 150, 100)), [50, 310]);
+  // Only just too close counts; a plate in the middle, above or below, has no side to go to.
+  assert.deepEqual(clear(at(46, 150), at(47, 150)), [46, 46]);
+  assert.deepEqual(clear(at(180, 200), at(100, 200)), [180, 100]);
+  assert.deepEqual(clearOfBoard([], board, 4, 0, 360), []);
+});
+
+test('a table named after a player fits, however long the name', () => {
+  const zh = (name) => translate('zh', 'create.default', { name }), en = (name) => translate('en', 'create.default', { name });
+  assert.equal(namedAfter('小明', zh, 24), '小明 的牌桌');
+  assert.equal(namedAfter('Bryan', en, 24), 'Bryan’s table');
+  assert.equal(namedAfter('二十个字的名字也放得下二十个字的名字也放', zh, 24), '二十个字的名字也放得下二十个字的名字也放 的牌桌');
+  assert.equal(namedAfter('这个名字真的有二十四个字那么长这个名字真的有二十', zh, 24), '这个名字真的有二十四个字那么长这个名字… 的牌桌');
+  assert.equal(namedAfter('Maximilian the Magnifice', en, 24), 'Maximilian the…’s table');    // no gap before the dots
+  assert.equal(namedAfter('😀'.repeat(12), en, 24), '😀'.repeat(7) + '…’s table');             // no half of a face
+  for (const words of [zh, en]) for (let n = 1; n <= 24; n++) for (const letter of ['字', 'x', ' y']) {
+    const name = namedAfter(letter.repeat(n).trim().slice(0, 24), words, 24);
+    assert.ok(name.length <= 24 && name.length > 4, name);
+  }
+});
+
+test('the screen stays on while there is something to play', () => {
+  const minute = 60000, seated = { you: 1, stage: 'flop', seats: [{}, { name: 'Ann' }] };
+  assert.equal(screenStaysOn(seated, 100 * minute, 100 * minute), true);
+  assert.equal(screenStaysOn(seated, 104 * minute, 100 * minute), true);      // talking between hands
+  assert.equal(screenStaysOn(seated, 105 * minute, 100 * minute), false);     // nothing for a while: as the phone likes
+  assert.equal(screenStaysOn({ ...seated, game_over: true }, 0, 0), false);
+  assert.equal(screenStaysOn({ ...seated, seats: [{}, { idle: true }] }, 0, 0), false);
+  assert.equal(screenStaysOn(null, 0, 0), false);                             // in the lobby
+  assert.equal(screenStaysOn({ you: -1, seats: [] }, 0, 0), false);
+});
+
 test('the last move of each player is that of the round now running', () => {
   const log = [
     { kind: 'join', name: 'Ann' },
@@ -193,6 +236,16 @@ test('the line under a name says the one thing that matters most', () => {
   assert.deepEqual(line(table({ turn: 1 }), seat({ status: 'disconnected', reconnect_in: 41 }), 'call'), ['status.away', 'away', 41, '']);
   assert.deepEqual(line(table({ stage: 'waiting', turn: -1 }), seat({ status: 'disconnected', reconnect_in: 41 }), undefined),
                    ['status.disconnected', 'quiet', 0, '']);
+  // Gone while it is someone else's turn: their cards stay, nobody counts yet.
+  assert.deepEqual(line(table(), seat({ status: 'disconnected', in_hand: true, bet: 12 }), 'call'), ['status.disconnected', 'away', 0, '']);
+  assert.deepEqual(line(table(), seat({ status: 'left', in_hand: true, stack: 0 }), 'call'), ['status.left', 'away', 0, '']);
+  assert.deepEqual(line(table(), seat({ status: 'disconnected' }), 'fold'), ['status.disconnected', 'quiet', 0, '']);
+
+  // Everyone all-in and the hands turned up: what each one makes so far.
+  const open = table({ turn: -1 });
+  assert.deepEqual(line(open, seat({ status: 'allin', stack: 0, bet: 90, hand: 'Flush' }), 'call'), ['line.hand', 'allin', 0, 'Flush']);
+  assert.deepEqual(line(open, seat({ status: 'active', stack: 40, bet: 90, hand: 'One pair' }), 'raise'), ['line.hand', '', 0, 'One pair']);
+  assert.deepEqual(line(open, seat({ status: 'disconnected', in_hand: true, stack: 0, hand: 'One pair' }), 'call'), ['line.hand', 'allin', 0, 'One pair']);
 
   // Between hands: who won what with which hand, the hands that were shown, the rest.
   const over = table({ stage: 'waiting', turn: -1, result: [{ seat: 1, name: 'Bob', amount: 96, hand: 'Flush' }] });
@@ -207,11 +260,12 @@ test('every line a plate can show has its words in both languages', () => {
   const statuses = ['active', 'allin', 'folded', 'sitting_out', 'ready', 'idle', 'disconnected', 'busted', 'left'];
   const moves = [undefined, 'small_blind', 'big_blind', 'fold', 'check', 'call', 'bet', 'raise'];
   for (const status of statuses) for (const move of moves) for (const bet of [0, 7]) for (const stage of ['waiting', 'turn']) for (const turn of [0, 1])
-    for (const hand of ['', 'Flush']) for (const result of [undefined, [{ seat: 0, amount: 5 }], [{ seat: 0, amount: 5, hand: 'Flush' }]]) for (const reconnect_in of [undefined, 9]) {
-      const { key } = seatLine({ stage, turn, you: 0, blinds: [1, 2], result }, { seat: 0, name: 'Ann', stack: 9, bet, status, hand, reconnect_in }, move);
+    for (const hand of ['', 'Flush']) for (const result of [undefined, [{ seat: 0, amount: 5 }], [{ seat: 0, amount: 5, hand: 'Flush' }]]) for (const reconnect_in of [undefined, 9]) for (const in_hand of ['disconnected', 'left'].includes(status) ? [undefined, true] : [undefined]) {
+      const { key } = seatLine({ stage, turn, you: 0, blinds: [1, 2], result }, { seat: 0, name: 'Ann', stack: 9, bet, status, hand, reconnect_in, in_hand }, move);
       for (const lang of ['en', 'zh']) assert.ok(translate(lang, key, { n: 5, hand: 'x' }) !== key && !/\{/.test(translate(lang, key, { n: 5, hand: 'x' })), `${lang} ${key}`);
     }
   assert.ok(isOut({ status: 'folded' }) && isOut({ status: 'busted' }) && !isOut({ status: 'active' }) && !isOut({ status: 'allin' }) && !isOut({ status: 'ready' }));
+  assert.ok(isOut({ status: 'disconnected' }) && !isOut({ status: 'disconnected', in_hand: true }) && !isOut({ status: 'left', in_hand: true }));
 });
 
 test('a stack in big blinds is a whole number, or has one decimal when short', () => {
@@ -325,7 +379,10 @@ test('events are worded in either language', () => {
   assert.equal(text('zh', { kind: 'fold', name: 'Al', reason: 'disconnected' }), 'Al 弃牌（掉线）');
   assert.equal(text('en', { kind: 'check', name: 'Al', reason: 'timeout' }), 'Al checks (out of time)');
   assert.equal(text('zh', { kind: 'disconnected', name: 'Al', grace: 30 }), 'Al 掉线了，30 秒内回来可以继续这一手');
+  assert.equal(text('zh', { kind: 'disconnected', name: 'Al', grace: 30, later: false }), 'Al 掉线了，30 秒内回来可以继续这一手');
+  assert.equal(text('zh', { kind: 'disconnected', name: 'Al', grace: 30, later: true }), 'Al 掉线了，牌先留着，轮到时再等 30 秒');
   assert.equal(text('en', { kind: 'disconnected', name: 'Al' }), 'Al disconnected');
+  assert.equal(text('zh', { kind: 'runout', text: 'No more betting' }), '没有人能再下注了：亮出手牌，发完公共牌');
   assert.equal(text('zh', { kind: 'seat_freed', name: 'Al' }), 'Al 离开太久，座位已空出，筹码会保留');
   assert.equal(text('zh', { kind: 'host_taken', name: 'Al', from: 'Bo' }), 'Bo 没有反应，Al 接任房主');
   assert.equal(text('en', { kind: 'back', name: 'Al', next_hand: true }), 'Al is back (plays from the next hand)');
@@ -356,6 +413,8 @@ test('hand names and errors', () => {
                'raise must be to between 4 and 60');
   assert.equal(errorText('en', { message: 'something else' }), 'something else');
   assert.equal(errorText('zh', { code: 'not_alone', message: 'x' }), '只有桌上除了你都是机器人时才能这样做。');
+  assert.equal(errorText('zh', { code: 'password_wait', message: 'x' }), '密码错太多次了，过一分钟再试。');
+  assert.equal(errorText('zh', { code: 'too_many_tables', message: 'x' }), '你开的桌已经够多了。没有人的桌过一会儿会自动关掉。');
 });
 
 test('leaving, removal and votes are worded', () => {

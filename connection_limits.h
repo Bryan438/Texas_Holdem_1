@@ -61,6 +61,13 @@ class connection_limits{
       return total;
     }
 
+    // The address a connection is counted under ("" = not known).
+    std::string address_of(int id) const{
+      std::lock_guard<std::mutex> guard(lock);
+      auto it = counted.find(id);
+      return it == counted.end() ? "" : it->second;
+    }
+
   private:
     mutable std::mutex lock;
     int total = 0;

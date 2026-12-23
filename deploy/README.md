@@ -57,6 +57,10 @@ sudo /opt/thserver/src/deploy/update.sh   # install the latest main and restart
   (`--trust-proxy` reads the `X-Forwarded-For` header Caddy sets).
 - Messages are capped at 64 KB, a silent HTTP request is dropped after 10 s, and TCP
   keepalive notices peers that vanish.
+- Nobody can make the others wait: a client that does not read what it is sent, or sends far
+  more than a player would, is cut off.
+- One address can have at most 5 tables open, and after 5 wrong passwords within a minute it
+  has to wait.
 - The service runs as `poker`, can write only to `/var/lib/thserver`, and gets no new
   privileges (see `thserver.service`).
 - Private tables have a password. There are no accounts yet: anyone with the link can

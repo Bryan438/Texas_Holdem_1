@@ -2,11 +2,14 @@
 #define _TRANSPORT_H_
 
 #include <functional>
+#include <map>
+#include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include "connection_limits.h"
+#include "message_pace.h"
 #include "observer.h"
+#include "outbox.h"
 
 // The network. Two doors lead to the same table:
 //   - a TCP port for the terminal client and bots: one JSON message per line;
@@ -14,7 +17,8 @@
 //     carries the same JSON messages over a WebSocket, one per message.
 // Every client gets its own read thread; all events are handed to the
 // listener one at a time under a single lock, so the game never sees two
-// messages at once.
+// messages at once. What the game sends goes into the client's outbox, which
+// has a thread of its own: no client can make the game wait.
 class transport: public sender{
   private:
     transport();
@@ -26,15 +30,24 @@ class transport: public sender{
     std::string web_root;
     bool verbose = true;
     std::mutex dispatch_lock;
-    std::mutex ws_lock;
-    std::set<int> ws_clients;   // clients that get WebSocket frames instead of lines
+    struct client_link{
+      bool websocket;           // gets WebSocket frames instead of lines
+      outbox out;
+      client_link(int fd, bool websocket);
+    };
+    std::mutex links_lock;
+    std::map<int, std::shared_ptr<client_link>> links;   // by socket
     std::string bind_address;   // "" = every address; "127.0.0.1" = this machine only
     std::string web_bind_address;
     bool trust_proxy = false;   // browsers come through our own proxy on this machine
 
     void accept_loop(int listen_fd, bool web);
     void read_websocket(int client_socket, const std::string& already_read);
-    bool is_websocket(int client_socket);
+    std::shared_ptr<client_link> link_of(int client_socket);
+    // The game's own words, as they are, to a client with a link.
+    void put(int client_socket, const std::string& data);
+    // Not faster than a player plays. False: a flood, hang up.
+    bool paced(int client_socket, message_pace& pace, size_t messages);
     void finish(int client_socket);
   public:
     static transport* get_instance();
@@ -46,6 +59,9 @@ class transport: public sender{
     void read_with_thread(int client_socket);
     void read(int client_socket);
     void disconnect();
+
+    // A client the game may send to from now on, before its on_connect.
+    void open_link(int client_socket, bool websocket);
 
     // Browsers: serve the files in `root` and accept WebSocket connections.
     int start_web_server(int port, const std::string& root);

@@ -199,6 +199,12 @@ hand_read read_hand(const std::vector<Card>& hole, const std::vector<Card>& boar
 
 // ---------------------------------------------------------------- decisions
 
+// Still holding cards: also someone who lost the connection, or left all-in.
+static bool holds_cards(const json& seat){
+  std::string status = seat.value("status", "");
+  return status == "active" || status == "allin" || seat.value("in_hand", false);
+}
+
 bot_view read_bot_view(const json& st){
   bot_view v;
   v.stage = st.value("stage", "");
@@ -223,7 +229,6 @@ bot_view read_bot_view(const json& st){
   v.is_big_blind = you >= 0 && st.value("big_blind", -1) == you;
   const json seats = st.value("seats", json::array());
   for(const json& s : seats){
-    std::string status = s.value("status", "");
     if(s.value("seat", -1) == you){
       v.stack = s.value("stack", 0);
       v.round_bet = s.value("bet", 0);
@@ -235,9 +240,9 @@ bot_view read_bot_view(const json& st){
         }
       }
     }
-    else if(status == "active" || status == "allin"){
+    else if(holds_cards(s)){
       v.opponents++;
-      v.opponents_all_in += status == "allin";
+      v.opponents_all_in += s.value("status", "") == "allin" || s.value("stack", 0) == 0;
       v.opponent_stack = std::max(v.opponent_stack, s.value("stack", 0));
     }
   }
@@ -245,8 +250,7 @@ bot_view read_bot_view(const json& st){
   int n = (int)seats.size();
   for(int k = 1; k < n; k++){
     const json& s = seats[((you < 0 ? 0 : you) + k) % n];
-    std::string status = s.value("status", "");
-    if(s.value("seat", -1) == you || (status != "active" && status != "allin")) continue;
+    if(s.value("seat", -1) == you || !holds_cards(s)) continue;
     opponent_view o;
     o.name = s.contains("name") && s["name"].is_string() ? s["name"].get<std::string>() : "";
     o.bet = s.value("bet", 0);

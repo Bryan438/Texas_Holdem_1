@@ -3,10 +3,16 @@
 #include <cstdio>
 #include <vector>
 #include "lobby.h"
+#include "text.h"
 
 static int64_t steady_ms(){
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// Stands for a visitor whose address is not known.
+static std::string connection_name(int client){
+  return "#" + std::to_string(client);
 }
 
 // The blinds a new table may have.
@@ -100,6 +106,13 @@ void lobby::on_message(int client, const std::string& line){
 
 void lobby::on_disconnect(int client){
   clients.erase(client);
+  // The next connection with this number is someone else.
+  if(visitor(client) == connection_name(client)){
+    for(auto& [id, e] : tables){
+      if(e.opened_by == connection_name(client)) e.opened_by.clear();
+    }
+    wrong_passwords.erase(connection_name(client));
+  }
   int at = table_of(client);
   if(at < 0){
     return;
@@ -112,11 +125,16 @@ void lobby::on_disconnect(int client){
 
 // ---------------------------------------------------------------- lobby requests
 
-static bool printable_name(std::string& name){
-  name.erase(0, name.find_first_not_of(' '));
-  name.erase(name.find_last_not_of(' ') + 1);
-  bool printable = std::all_of(name.begin(), name.end(), [](char c){ return (unsigned char)c >= 0x20; });
-  return !name.empty() && name.size() <= 24 && printable;
+std::string lobby::visitor(int client) const{
+  std::string address = address_of ? address_of(client) : "";
+  return address.empty() ? connection_name(client) : address;
+}
+
+// A short password falls quickly to someone who may try as often as they like.
+bool lobby::guessed_too_often(const std::string& who) const{
+  auto it = wrong_passwords.find(who);
+  return limits.password_tries > 0 && it != wrong_passwords.end() &&
+         (int)it->second.size() >= limits.password_tries && now_ms() - it->second.front() < PASSWORD_WINDOW_MS;
 }
 
 void lobby::handle_create(int client, const json& msg){
@@ -125,8 +143,16 @@ void lobby::handle_create(int client, const json& msg){
                "lobby_full");
     return;
   }
+  // One visitor must not take up the whole lobby.
+  std::string who = visitor(client);
+  int theirs = std::count_if(tables.begin(), tables.end(), [&](const auto& t){ return t.second.opened_by == who; });
+  if(limits.tables_per_visitor > 0 && theirs >= limits.tables_per_visitor){
+    send_error(client, "you have " + std::to_string(theirs) + " tables open: a table closes once nobody has "
+                       "been at it for a while", "too_many_tables");
+    return;
+  }
   std::string name = msg.contains("name") && msg["name"].is_string() ? msg["name"].get<std::string>() : "";
-  if(!printable_name(name)){
+  if(!clean_name(name)){
     send_error(client, "a table's name must be 1-24 printable characters", "table_name");
     return;
   }
@@ -160,12 +186,13 @@ void lobby::handle_create(int client, const json& msg){
   }
   std::string password = msg.contains("password") && msg["password"].is_string()
                            ? msg["password"].get<std::string>() : "";
-  if(password.size() > 32){
+  if(characters(password) > 32){
     send_error(client, "a password can be at most 32 characters", "bad_password");
     return;
   }
 
   int id = open_table(name, small_blind, big_blind, chips, password, false);
+  tables[id].opened_by = who;
   if(base.log_events) printf("[lobby] table %d \"%s\" opened (blinds %d/%d, %d chips%s)\n", id, name.c_str(),
          small_blind, big_blind, chips, password.empty() ? "" : ", private");
   send(client, {{"type", "table_created"}, {"table", id}});
@@ -188,17 +215,40 @@ void lobby::handle_join(int client, const json& msg){
     return;
   }
   entry& e = it->second;
-  if(!e.password.empty()){
-    std::string given = msg.contains("password") && msg["password"].is_string()
-                          ? msg["password"].get<std::string>() : "";
+  auto text = [&msg](const char* field){
+    return msg.contains(field) && msg[field].is_string() ? msg[field].get<std::string>() : std::string();
+  };
+  // Whoever has a place there gave the password once. Someone guessing it from
+  // the same address must not keep them from coming back to their cards.
+  if(!e.password.empty() && !e.game->holds_place(text("name"), text("token"))){
+    std::string given = text("password");
+    std::string who = visitor(client);
+    if(!given.empty() && guessed_too_often(who)){
+      // Not even the right one now: it would tell a guesser what it is.
+      send_error(client, "too many wrong passwords: try again in a minute", "password_wait");
+      return;
+    }
     if(given != e.password){
+      if(!given.empty()){
+        std::deque<int64_t>& tries = wrong_passwords[who];   // the last few are all that counts
+        tries.push_back(now_ms());
+        if((int)tries.size() > limits.password_tries) tries.pop_front();
+      }
       send_error(client, given.empty() ? "this table is private: it needs a password" : "wrong password",
                  "bad_password");
       return;
     }
   }
+  // Only what the table asks for goes on to it. The message as it came may be
+  // nested so deep that writing it out again would overflow the stack.
+  json join = {{"type", "join"}};
+  for(const char* field : {"name", "token", "bot"}){
+    if(msg.contains(field) && msg[field].is_primitive()){
+      join[field] = msg[field];
+    }
+  }
   seated_at[client] = id;
-  e.game->on_message(client, msg.dump());
+  e.game->on_message(client, join.dump());
   sync(id);   // a join the table refused (name taken, full) leaves them in the lobby
 }
 
@@ -234,6 +284,10 @@ void lobby::sync(int id){
 // ---------------------------------------------------------------- the clock
 
 void lobby::tick(){
+  for(auto it = wrong_passwords.begin(); it != wrong_passwords.end(); ){
+    bool over = it->second.empty() || now_ms() - it->second.back() >= PASSWORD_WINDOW_MS;
+    it = over ? wrong_passwords.erase(it) : std::next(it);
+  }
   std::vector<int> ids;
   for(const auto& [id, e] : tables){
     ids.push_back(id);
@@ -343,7 +397,7 @@ json lobby::describe(const entry& e) const{
   const table_config& c = t.settings();
   return {{"id", e.id}, {"name", c.table_name}, {"private", !e.password.empty()},
           {"main", e.permanent}, {"blinds", {c.small_blind, c.big_blind}}, {"chips", c.starting_stack},
-          {"seats", t.seat_count()}, {"people", t.people_seated()}, {"max", MAX_PLAYERS},
+          {"seats", t.seat_count()}, {"people", t.people_seated()}, {"bots", t.bots_seated()}, {"max", MAX_PLAYERS},
           {"playing", t.get_stage() != WAITING}, {"host", t.host_name()}};
 }
 
@@ -358,10 +412,10 @@ json lobby::lobby_message() const{
 
 // Only to those in the lobby: people at a table have the table to look at.
 void lobby::broadcast_lobby(){
-  json msg = lobby_message();
+  std::string line = lobby_message().dump(-1, ' ', false, json::error_handler_t::replace);   // once for all
   for(int client : clients){
     if(!seated_at.count(client)){
-      send(client, msg);
+      out->send_line(client, line);
     }
   }
 }
@@ -381,12 +435,12 @@ std::string lobby::list() const{
   for(const auto& [id, e] : tables){
     const table& t = *e.game;
     const table_config& c = t.settings();
-    char line[200];
-    snprintf(line, sizeof(line), "  %2d  %-24s %d/%-3d %5d chips  %2d people, %2d seats  %-8s host %s%s\n",
-             id, c.table_name.c_str(), c.small_blind, c.big_blind, c.starting_stack,
-             t.people_seated(), t.seat_count(), t.get_stage() != WAITING ? "playing" : "waiting",
-             t.host_name().empty() ? "-" : t.host_name().c_str(), e.password.empty() ? "" : "  [private]");
-    text += line;
+    char line[120];
+    snprintf(line, sizeof(line), " %d/%-3d %5d chips  %2d people, %2d seats  %-8s host ",
+             c.small_blind, c.big_blind, c.starting_stack,
+             t.people_seated(), t.seat_count(), t.get_stage() != WAITING ? "playing" : "waiting");
+    text += (id < 10 ? "   " : "  ") + std::to_string(id) + "  " + padded(c.table_name, 24) + line +
+            (t.host_name().empty() ? "-" : t.host_name()) + (e.password.empty() ? "" : "  [private]") + "\n";
   }
   return text;
 }
