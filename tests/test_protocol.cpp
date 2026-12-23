@@ -77,10 +77,13 @@ TEST(transport_reads_lines_and_reports_disconnect){
 TEST(transport_send_line_appends_newline){
   int sv[2];
   CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
-  transport::get_instance()->send_line(sv[0], "{\"type\":\"event\"}");
+  transport* tp = transport::get_instance();
+  tp->open_link(sv[0], false);
+  std::thread reader(&transport::read, tp, sv[0]);
+  tp->send_line(sv[0], "{\"type\":\"event\"}");
   char buf[64];
   int n = recv(sv[1], buf, sizeof(buf), 0);
   CHECK(std::string(buf, n) == "{\"type\":\"event\"}\n");
-  close(sv[0]);
   close(sv[1]);
+  reader.join();
 }

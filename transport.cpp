@@ -10,6 +10,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <chrono>
 #include <thread>
 #include <vector>
 #include "transport.h"
@@ -20,6 +21,8 @@ transport* transport::instance = NULL;
 
 transport::transport(){
   sockfd = -1;
+  // A client that disconnects must not kill the server on the next send().
+  signal(SIGPIPE, SIG_IGN);
 }
 
 transport* transport::get_instance(){
@@ -43,9 +46,6 @@ static bool send_all(int client_socket, const std::string& data){
 }
 
 static int listen_on(int port, const std::string& address){
-  // A client that disconnects must not kill the server on the next send().
-  signal(SIGPIPE, SIG_IGN);
-
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   if(fd == -1){
     printf("Create socket failed\n");
@@ -91,8 +91,8 @@ void transport::accept_loop(int listen_fd, bool web){
     if(client_socket < 0){
       continue;
     }
-    // A client that stops reading must not freeze the whole table.
-    timeval timeout = {2, 0};
+    // A client that takes nothing for this long is as good as gone.
+    timeval timeout = {10, 0};
     setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     // Notice a peer that vanished without closing (a phone that lost its signal).
     int on = 1;
@@ -123,6 +123,7 @@ void transport::accept_loop(int listen_fd, bool web){
       continue;
     }
     printf("Client %d connected from %s\n", client_socket, inet_ntoa(client_addr.sin_addr));
+    open_link(client_socket, false);
     run_locked([&]{
       if(p_listener) p_listener->on_connect(client_socket);
     });
@@ -177,8 +178,51 @@ void transport::read_with_thread(int client_socket){
   t.detach();
 }
 
+// ---------------------------------------------------------------- one client
+
+transport::client_link::client_link(int fd, bool ws)
+  : websocket(ws),
+    out([fd](const std::string& data){ return send_all(fd, data); },
+        [fd]{
+          printf("Cannot send to client %d, disconnecting it\n", fd);
+          shutdown(fd, SHUT_RDWR);   // its read thread sees the end and tidies up
+        }){}
+
+void transport::open_link(int client_socket, bool websocket){
+  auto link = std::make_shared<client_link>(client_socket, websocket);
+  std::lock_guard<std::mutex> guard(links_lock);
+  links[client_socket] = link;
+}
+
+std::shared_ptr<transport::client_link> transport::link_of(int client_socket){
+  std::lock_guard<std::mutex> guard(links_lock);
+  auto it = links.find(client_socket);
+  return it == links.end() ? nullptr : it->second;
+}
+
+void transport::put(int client_socket, const std::string& data){
+  if(auto link = link_of(client_socket)){
+    link->out.put(data);
+  }
+}
+
+bool transport::paced(int client_socket, message_pace& pace, size_t messages){
+  using namespace std::chrono;
+  int64_t now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+  int64_t wait = pace.wait_ms((int)messages, now);
+  if(wait > message_pace::TOO_LONG_MS){
+    printf("Client %d floods the server, disconnecting\n", client_socket);
+    return false;
+  }
+  if(wait > 0){
+    std::this_thread::sleep_for(milliseconds(wait));
+  }
+  return true;
+}
+
 void transport::read(int client_socket){
   line_buffer buffer;
+  message_pace pace;
   char chunk[4096];
   std::vector<std::string> lines;
 
@@ -189,6 +233,9 @@ void transport::read(int client_socket){
     }
     lines.clear();
     bool ok = buffer.feed(chunk, n, lines);
+    if(!paced(client_socket, pace, lines.size())){
+      break;
+    }
     for(const std::string& line : lines){
       if(verbose){
         printf("<- %d: %s\n", client_socket, line.c_str());
@@ -211,9 +258,13 @@ void transport::finish(int client_socket){
   run_locked([&]{
     if(p_listener) p_listener->on_disconnect(client_socket);
   });
+  std::shared_ptr<client_link> link = link_of(client_socket);
   {
-    std::lock_guard<std::mutex> guard(ws_lock);
-    ws_clients.erase(client_socket);
+    std::lock_guard<std::mutex> guard(links_lock);
+    links.erase(client_socket);
+  }
+  if(link){
+    link->out.finish();            // a goodbye may still be on its way
   }
   limits.release(client_socket);   // before close: the number may be reused at once
   close(client_socket);
@@ -264,10 +315,7 @@ void transport::serve_http(int client_socket){
     else if(send_all(client_socket, websocket_accept_response(request))){
       timeval none = {0, 0};
       setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
-      {
-        std::lock_guard<std::mutex> guard(ws_lock);
-        ws_clients.insert(client_socket);
-      }
+      open_link(client_socket, true);
       printf("Client %d connected from a browser%s\n", client_socket, from.empty() ? "" : (" (" + from + ")").c_str());
       run_locked([&]{
         if(p_listener) p_listener->on_connect(client_socket);
@@ -298,11 +346,12 @@ void transport::serve_http(int client_socket){
 
 void transport::read_websocket(int client_socket, const std::string& already_read){
   ws_decoder decoder;
+  message_pace pace;
   std::vector<ws_message> messages;
   char chunk[4096];
   bool open = decoder.feed(already_read.data(), already_read.size(), messages);
 
-  while(open){
+  while(open && paced(client_socket, pace, messages.size())){
     for(const ws_message& m : messages){
       if(m.opcode == WS_TEXT){
         std::string line = m.payload;
@@ -320,12 +369,10 @@ void transport::read_websocket(int client_socket, const std::string& already_rea
         });
       }
       else if(m.opcode == WS_PING){
-        // Under the lock, so the answer cannot land inside a message the
-        // game is sending to this client at the same moment.
-        run_locked([&]{ send_all(client_socket, websocket_frame(m.payload, WS_PONG)); });
+        put(client_socket, websocket_frame(m.payload, WS_PONG));
       }
       else if(m.opcode == WS_CLOSE || m.opcode == WS_BINARY){
-        run_locked([&]{ send_all(client_socket, websocket_frame("", WS_CLOSE)); });
+        put(client_socket, websocket_frame("", WS_CLOSE));
         open = false;
         break;
       }
@@ -344,11 +391,6 @@ void transport::read_websocket(int client_socket, const std::string& already_rea
     }
   }
   finish(client_socket);
-}
-
-bool transport::is_websocket(int client_socket){
-  std::lock_guard<std::mutex> guard(ws_lock);
-  return ws_clients.count(client_socket) > 0;
 }
 
 void transport::disconnect(){
@@ -378,7 +420,7 @@ void transport::send_line(int client_socket, const std::string& line){
   if(verbose){
     printf("-> %d: %s\n", client_socket, line.c_str());
   }
-  if(!send_all(client_socket, is_websocket(client_socket) ? websocket_frame(line) : line + "\n")){
-    printf("Send to client %d failed\n", client_socket);
+  if(auto link = link_of(client_socket)){
+    link->out.put(link->websocket ? websocket_frame(line) : line + "\n");
   }
 }

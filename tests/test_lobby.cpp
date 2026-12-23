@@ -10,11 +10,17 @@ namespace {
 struct hall{
   fake_sender out;
   int64_t now = 0;
+  std::map<int, std::string> from;     // connection -> the address it comes from
   lobby l;
   explicit hall(lobby_limits limits = lobby_limits())
-    : l(&out, quiet_config(), limits, [this]{ return now; }){}
+    : l(&out, quiet_config(), limits, [this]{ return now; }){
+    l.set_address_of([this](int c){ return from.count(c) ? from[c] : ""; });
+  }
 
-  void connect(int c){ l.on_connect(c); }
+  void connect(int c, const std::string& address = ""){
+    from[c] = address;
+    l.on_connect(c);
+  }
   void send(int c, const json& msg){ l.on_message(c, msg.dump()); }
   json last(int c, const std::string& type){
     std::vector<json>& msgs = out.got[c];
@@ -70,6 +76,27 @@ TEST(join_without_a_table_sits_at_the_main_one){
   CHECK_EQ(h.l.table_of(1), lobby::MAIN);
   CHECK(!h.last(1, "welcome").is_null());
   CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 1);
+}
+
+TEST(the_list_tells_people_and_bots_apart){
+  hall h;
+  h.connect(1);
+  h.connect(2);
+  h.connect(9);
+  h.join(1, "Ann");
+  h.join(2, "Bob");
+  h.send(1, {{"type", "add_bot"}, {"style", "calling"}, {"count", 2}});
+  auto list = [&]{ h.send(9, {{"type", "list_tables"}}); return h.tables(9)[0]; };
+  CHECK_EQ(list().value("people", -1), 2);
+  CHECK_EQ(list().value("bots", -1), 2);
+  CHECK_EQ(list().value("seats", -1), 4);
+  // Someone who gets up in the middle of a hand still has the seat until it is
+  // over, but is neither a person at the table nor a bot.
+  h.send(1, {{"type", "start"}});
+  h.send(2, {{"type", "leave"}});
+  CHECK_EQ(list().value("people", -1), 1);
+  CHECK_EQ(list().value("bots", -1), 2);
+  CHECK_EQ(list().value("seats", -1), 4);
 }
 
 TEST(opening_a_table_with_its_own_blinds_and_chips){
@@ -131,6 +158,153 @@ TEST(a_private_table_needs_its_password){
   CHECK_EQ(h.l.table_of(1), -1);
   h.join(1, "Ann", id, "sesame");
   CHECK_EQ(h.l.table_of(1), id);
+}
+
+// Characters count, not bytes: a Chinese one takes three.
+TEST(names_and_passwords_may_be_chinese){
+  auto times = [](const std::string& text, int n){
+    std::string all;
+    for(int i = 0; i < n; i++) all += text;
+    return all;
+  };
+  hall h;
+  h.connect(1);
+  h.create(1, {{"name", times("\u724c", 25)}});
+  CHECK(h.error_code(1) == "table_name");
+  h.create(1, {{"password", times("\u5bc6", 33)}});
+  CHECK(h.error_code(1) == "bad_password");
+  std::string password = times("\u5bc6", 32);
+  int id = h.create(1, {{"name", times("\u724c", 24)}, {"password", password}});
+  CHECK(id > 0);
+  h.join(1, times("\u5f20", 25), id, password);
+  CHECK(h.error_code(1) == "name_invalid");
+  h.join(1, times("\u5f20", 24), id, password);
+  CHECK_EQ(h.l.table_of(1), id);
+  // Neither list of the server's console is cut short by them.
+  CHECK(h.l.roster().find(times("\u5f20", 24)) != std::string::npos);
+  CHECK(h.l.list().find("[private]\n") != std::string::npos);
+
+  h.connect(2);
+  h.join(2, "   ");
+  CHECK(h.error_code(2) == "name_invalid");
+  h.join(2, "a\x7f");
+  CHECK(h.error_code(2) == "name_invalid");
+  h.join(2, "a\xC2\x9B");                        // a control character of two bytes
+  CHECK(h.error_code(2) == "name_invalid");
+  h.join(2, "  Zo\u00eb  ");
+  CHECK(h.last(2, "welcome").value("name", "") == "Zo\u00eb");
+}
+
+TEST(one_visitor_cannot_take_up_the_lobby){
+  lobby_limits limits;
+  limits.tables_per_visitor = 3;
+  hall h(limits);
+  h.connect(1, "1.2.3.4");
+  h.connect(2, "1.2.3.4");
+  h.connect(3, "5.6.7.8");
+  h.connect(4);
+  int first = h.create(1);
+  CHECK(first > 0 && h.create(1) > 0 && h.create(2) > 0);
+  CHECK_EQ(h.create(1), -1);
+  CHECK(h.error_code(1) == "too_many_tables");
+  CHECK_EQ(h.create(2), -1);                      // connecting again does not help
+  CHECK(h.create(3) > 0);                         // others still can
+  // With no address to go by, each connection stands for itself.
+  for(int i = 0; i < 3; i++) CHECK(h.create(4) > 0);
+  CHECK_EQ(h.create(4), -1);
+  h.l.on_disconnect(4);
+  h.connect(4);                                   // someone else, on the same number
+  CHECK(h.create(4) > 0);
+
+  // One of theirs closes: they may open another.
+  h.join(1, "Ann", first);
+  h.send(1, {{"type", "close_table"}});
+  CHECK(h.create(1) > 0);
+}
+
+TEST(a_password_cannot_be_guessed_by_trying){
+  hall h;
+  h.now = 1000;
+  h.connect(1, "1.2.3.4");
+  h.connect(2, "6.6.6.6");
+  h.connect(3, "6.6.6.6");
+  int id = h.create(1, {{"password", "4821"}});
+  int own = h.create(2, {{"password", "x"}});
+  for(int i = 0; i < 5; i++){
+    h.join(2, "Eve", id, "482" + std::to_string(i + 2));
+    CHECK(h.error_code(2) == "bad_password");
+    h.now += 1000;
+  }
+  h.join(2, "Eve", id, "4821");                   // the right one, but too late
+  CHECK(h.error_code(2) == "password_wait");
+  CHECK_EQ(h.l.table_of(2), -1);
+  h.join(3, "Eve", id, "4821");                   // nor on another connection
+  CHECK(h.error_code(3) == "password_wait");
+  h.join(1, "Ann", id, "4821");                   // everyone else comes in
+  CHECK_EQ(h.l.table_of(1), id);
+
+  // A minute after the first try there is room for one more, not for five.
+  h.now += 55500;
+  h.join(2, "Eve", id, "0000");
+  CHECK(h.error_code(2) == "bad_password");
+  h.join(2, "Eve", id, "0001");
+  CHECK(h.error_code(2) == "password_wait");
+  // No answer at all is not a try, and other tables without a password are open.
+  h.join(2, "Eve", id);
+  CHECK(h.error_code(2) == "bad_password");
+  h.join(2, "Eve");
+  CHECK_EQ(h.l.table_of(2), lobby::MAIN);
+  h.send(2, {{"type", "leave"}});
+
+  // The right password for a table of their own does not wipe the slate.
+  h.now += 3600 * 1000;
+  h.l.tick();
+  for(int i = 0; i < 4; i++) h.join(2, "Eve", id, "111" + std::to_string(i));
+  h.join(2, "Eve", own, "x");
+  CHECK_EQ(h.l.table_of(2), own);
+  h.send(2, {{"type", "leave"}});
+  h.join(2, "Eve", id, "1114");
+  h.join(2, "Eve", id, "1115");
+  CHECK(h.error_code(2) == "password_wait");
+}
+
+// Two people behind one address: one guesses, the other lost the connection.
+TEST(a_guesser_next_door_does_not_lock_a_player_out){
+  hall h;
+  for(int c = 1; c <= 4; c++) h.connect(c, "1.2.3.4");
+  int id = h.create(1, {{"password", "4821"}});
+  h.join(1, " Ann ", id, "4821");
+  std::string token = h.last(1, "welcome").value("token", "");
+  auto back = [&](int c, const std::string& name, const std::string& with){
+    h.send(c, {{"type", "join"}, {"table", id}, {"name", name}, {"token", with}, {"password", "4821"}});
+    return h.l.table_of(c) == id;
+  };
+  for(int i = 0; i < 5; i++) h.join(2, "Eve", id, "000" + std::to_string(i));
+  h.l.on_disconnect(1);
+  CHECK(!back(2, "Ann", ""));                     // a name alone opens nothing
+  CHECK(!back(2, "Ann", std::string(token.size(), '0')));
+  CHECK(!back(2, "Eve", token));
+  CHECK(h.error_code(2) == "password_wait");
+  CHECK(back(3, " Ann ", token));
+  CHECK_EQ(h.l.find(id)->seat_count(), 1);
+  // The same for someone who got up and comes back to their chips.
+  h.send(3, {{"type", "leave"}});
+  CHECK_EQ(h.l.table_of(3), -1);
+  CHECK(back(4, "Ann", token));
+}
+
+// Such a message once overflowed the stack and took the whole server down.
+TEST(a_message_nested_without_end_does_no_harm){
+  hall h;
+  h.connect(1);
+  std::string deep = std::string(30000, '[') + std::string(30000, ']');
+  h.l.on_message(1, "{\"type\":\"list_tables\",\"x\":" + deep + "}");
+  h.l.on_message(1, "{\"type\":\"join\",\"name\":" + deep + "}");
+  CHECK(h.error_code(1) == "name_invalid");
+  h.l.on_message(1, "{\"type\":\"join\",\"name\":\"Ann\",\"token\":" + deep + ",\"x\":" + deep + "}");
+  CHECK_EQ(h.l.table_of(1), lobby::MAIN);
+  h.l.on_message(1, "{\"type\":\"chat\",\"text\":" + deep + "}");
+  CHECK(h.error_code(1) == "chat_empty");
 }
 
 TEST(one_table_at_a_time_and_back_to_the_lobby_on_leaving){

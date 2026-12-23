@@ -23,7 +23,7 @@ A lightweight Texas Hold’em engine that **accepts connections from terminal cl
 ## Architecture Overview
 ```mermaid
 flowchart TD
-  A["Clients (TH_Client)"] -- "JSON lines over TCP" --> B["transport<br/>one read thread per client"]
+  A["Clients (TH_Client)"] -- "JSON lines over TCP" --> B["transport<br/>a reading and a sending thread per client"]
   H["Bots (thbot, bot.cpp)"] -- "same protocol" --> B
   W["Browsers (web/)"] -- "same JSON over a WebSocket" --> B
   B -- "on_message / on_disconnect<br/>one at a time, under a mutex" --> C["table<br/>game state machine"]
@@ -46,7 +46,8 @@ make                      # builds ./thserver, ./thstats, ./thbot, ./thmatch, ./
 ./thserver --turn 0       # no time limit
 ./thserver --next-hand 10 # optional: start the next hand by itself 10 s after the last one
 ./thserver --bot-delay 2  # bots added from the web page think 2 s before each move (default 1)
-./thserver --grace 60     # a player who disconnects mid-hand has 60 s to come back (default 30, 0 = folds at once)
+./thserver --runout 3     # everyone all-in: 3 s between the flop, the turn and the river (default 2, 0 = all at once)
+./thserver --grace 60     # a player who disconnects mid-hand has 60 s to come back once it is their turn (default 30, 0 = folds at once)
 ./thserver --hold-seat 300 # a player gone for 5 minutes gives up the seat (default 600 s, 0 = never)
 ./thserver --history game.jsonl     # save hands to game.jsonl (default hands.jsonl)
 ./thserver --no-history   # do not save hands
@@ -58,6 +59,12 @@ On the internet, behind a reverse proxy with HTTPS: [deploy/README.md](deploy/RE
 (listen on one address only), `--trust-proxy` (count browsers by the address the proxy
 reports), `--max-connections` / `--max-per-ip` (default 200 / 20), `--console-fifo PATH`
 (console commands through a named pipe, for a server with no terminal).
+
+One visitor cannot hold up the others. What the game sends waits in an outbox of its own per
+client (`outbox.h`): whoever takes nothing for 10 seconds, or lets more than 256 KB pile up,
+is cut off. So is whoever sends far more than a player ever would (`message_pace.h`: 60
+messages at once, then 20 a second). From one address at most 5 tables can be open at a time,
+and after 5 wrong passwords within a minute it has to wait.
 
 While the server runs you can type into its terminal:
 ```
@@ -80,13 +87,14 @@ press **Add bots** to seat some opponents, and deal. Bots added from the page ar
 the server itself: there is nothing else to start. (Bots in another terminal,
 `./thbot --bots 3`, still work as before; see Bots.)
 
-- **The lobby** lists every table: its name, blinds, starting chips, how many are seated,
-  whether a hand is running, the host, and whether it needs a password. The main table is
-  always there; **Open a new table** picks a name, blinds (1/2, 2/5 or 5/10), starting chips
-  (50, 100 or 200 big blinds) and, if you like, a password. Whoever opens a table sits down
-  as its host. At most 20 tables are open at once; a table with nobody at it closes after
-  10 minutes. The main table never does; once nothing has been connected to it for an hour
-  it starts afresh: no names, chips, bots or chat left from before.
+- **The lobby** lists every table: its name, blinds, starting chips, how many people and bots
+  are seated, whether a hand is running, the host, and whether it needs a password. The main
+  table is always there; **Open a new table** picks a name, blinds (1/2, 2/5 or 5/10), starting
+  chips (50, 100 or 200 big blinds) and, if you like, a password. Whoever opens a table sits
+  down as its host. At most 20 tables are open at once, 5 of them opened by the same visitor; a
+  table with nobody at it closes after 10 minutes. The main table never does; once nothing has
+  been connected to it for an hour it starts afresh: no names, chips, bots or chat left from
+  before.
 - You sit at one table at a time. **Leave** brings you back to the lobby; your chips at that
   table are kept for you as usual. A reload sits you down at the same table again.
 
@@ -97,7 +105,10 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   they won and with which hand. A coloured name is in the hand and a grey one is out of it;
   a yellow frame is to act, a red line is all-in, gold is the winner. There is no winning
   chance beside the cards, as there is on television: the page does not know the other
-  players' cards before the showdown.
+  players' cards before they are shown.
+- **All-in**: once nobody can bet any more, the hands are turned up and the rest of the board
+  is dealt a street at a time, two seconds apart (`--runout`), each plate saying what its
+  hand makes so far.
 - On your turn: fold, check or call, or raise with the slider, the number box or the
   min / ½ pot / pot / all-in buttons. Keys: `F` fold, `C` check or call, `R` raise.
 - "Review last hand" shows the finished hand street by street.
@@ -113,13 +124,16 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   They join like anyone else, from the next hand if one is running, and wait a second
   before each move (`--bot-delay`).
 - English and Chinese; the button in the top right switches, and the choice is remembered.
-- Reloading the page or losing the connection takes your seat back by itself (the page keeps
-  the token), and the hand log comes back with it. If that happens during a hand, your cards
-  wait for you for 30 seconds (`--grace`). After 10 minutes away (`--hold-seat`) the seat
-  goes to whoever wants it, between hands; coming back later still brings your chips, in a
-  new seat. A phone that changes networks is back within about 20 seconds: the page notices
-  that the server has gone quiet, and the new connection takes the seat over from the old one. (So
-  does a second window with the same name; the first one goes back to the lobby.)
+- Reloading the page or losing the connection takes your seat back by itself (the page keeps the
+  token), and the hand log comes back with it. If that happens during a hand, your cards stay in
+  play; only once it is your turn do the others wait for you, for 30 seconds (`--grace`), before
+  you fold. A phone keeps its screen on while a hand is played at your table and for five
+  minutes after, since one that locks itself loses the connection. After 10 minutes away
+  (`--hold-seat`) the seat goes to whoever wants it, between hands; coming back later still
+  brings your chips, in a new seat. A phone that changes networks is back within about 20
+  seconds: the page notices that the server has gone quiet, and the new connection takes the
+  seat over from the old one. (So does a second window with the same name; the first one goes
+  back to the lobby.)
 - **End game** stops dealing and shows who is up and who is down; **Restart** puts everyone
   back on the starting chips. Either cancels the hand in progress and gives its bets back.
   When everyone else at the table is a bot it happens at once. With other people at the
@@ -159,13 +173,17 @@ Lobby (client -> server)
 {"type":"close_table"}   // the host closes the table they sit at (not the main one)
 ```
 `join` without `table` sits at the main table (table 1), so clients written before the lobby,
-and `thbot`, work unchanged. Server -> client: `{"type":"lobby","tables":[{"id","name","main",
-"private","blinds","chips","seats","people","max","playing","host"}],"max_tables","can_create"}`,
+and `thbot`, work unchanged. The name and token of a seat (or of chips kept) at a private table
+open it without the password. Names of players and tables have 1 to 24 characters, of any
+language. Server -> client: `{"type":"lobby","tables":[{"id","name","main",
+"private","blinds","chips","seats","people","bots","max","playing","host"}],"max_tables","can_create"}`,
 on connecting, on getting up from a table, and whenever the list changes. Errors: `no_table`,
-`bad_password`, `lobby_full`, `table_name`, `bad_blinds`, `bad_chips`, `at_table`, and for
-`close_table` `main_table` or `not_host`. When a table closes (its host or the server's `close`
-closed it, or it stood empty for 10 minutes) everyone still at it gets `left` with
-`reason: closed` (and `by`: who closed it) and is back in the lobby; a hand being played is dropped.
+`bad_password`, `password_wait` (5 wrong ones within a minute from this address), `lobby_full`,
+`too_many_tables` (5 open from this address), `table_name`, `bad_blinds`, `bad_chips`,
+`at_table`, and for `close_table` `main_table` or `not_host`. When a table closes (its host or
+the server's `close` closed it, or it stood empty for 10 minutes) everyone still at it gets
+`left` with `reason: closed` (and `by`: who closed it) and is back in the lobby; a hand being
+played is dropped.
 
 At a table (client -> server)
 ```jsonc
@@ -194,20 +212,21 @@ At a table (client -> server)
 Server -> client
 - `welcome` - your seat number and a secret `token` (keep it to reconnect; a token belongs to
   one table)
-- `state` - the whole table as you may see it, sent to everyone after every change:
-  stage, board, pot, current bet, dealer and blinds, every seat's stack / bet / status,
-  your own hole cards (everyone's still in the hand at showdown), your best hand,
-  whose turn it is and seconds left, seconds until the next hand starts, and, on your turn,
-  the allowed actions with the raise range; also which seats are bots, `reconnect_in` for a
-  seat whose player dropped out mid-hand, `solo` (ending or restarting needs nobody else),
-  `vote` (`kind` end or new, `by`, `agreed`, `waiting`, `seconds_left`; null when none),
-  `host` (the host's seat, -1 for none; only the host may `start`, add or remove bots and
-  `kick`), `host_idle` (the host has not done anything for a minute between hands: whoever
-  does one of those is the host then), a seat's `idle` (sitting out after two timeouts in a
-  row; its `status` is `idle` too unless its cards are still in play),
-  `starting_chips`, a seat's `rebuys`,
-  and after `end_game` `game_over` with `standings` (chips and net per player, best first;
-  people who left during the game are in it with `left: true`)
+- `state` - the whole table as you may see it, sent to everyone after every change: stage,
+  board, pot, current bet, dealer and blinds, every seat's stack / bet / status, your own hole
+  cards (everyone's still in the hand once nobody can bet any more, and what each one's `hand`
+  makes), your best hand, whose turn it is (-1 while an all-in is dealt out) and seconds left,
+  seconds until the next hand starts, and, on your turn, the allowed actions with the raise
+  range (`raise` is null when you may not); also which seats are bots, `in_hand` for a seat
+  whose player is gone while the cards are still in play, `reconnect_in` when it is their turn
+  and everyone waits for them, `solo` (ending or restarting needs nobody else), `vote` (`kind`
+  end or new, `by`, `agreed`, `waiting`, `seconds_left`; null when none), `host` (the host's
+  seat, -1 for none; only the host may `start`, add or remove bots and `kick`), `host_idle` (the
+  host has not done anything for a minute between hands: whoever does one of those is the host
+  then), a seat's `idle` (sitting out after two timeouts in a row; its `status` is `idle` too
+  unless its cards are still in play), `starting_chips`, a seat's `rebuys`, and after `end_game`
+  `game_over` with `standings` (chips and net per player, best first; people who left during the
+  game are in it with `left: true`)
 - `event` - a line for the game log: `text` is ready to print ("Bob raises to 20",
   "Flop: Q♥ 8♥ 4♠"); `kind` and fields such as `name`, `amount`, `allin`, `cards`, `hand`
   say the same for clients that word it themselves (the web client, in two languages)
@@ -223,19 +242,21 @@ Server -> client
   not chat. A seat the host muted has `muted: true` in `state`
 - `chat_history` - right after `welcome`: the table's last 50 `chat` messages, oldest first
 
-Rules handled by the server: turn order, check/call/raise options, minimum raise (a short
-all-in does not reopen betting), side pots, heads-up blinds, button rotation. A bet that
-nobody calls goes back to the bettor before the pot is paid, so "wins N" is the pot itself. A player who
-runs out of time checks if possible, otherwise folds. A player who disconnects during a hand
-keeps their cards for 30 seconds (`--grace`; the turn timer still runs) and plays on if they
-are back by then, otherwise folds; a player who is all-in stays in the hand. They get their
-seat and chips back by joining again with the same name and their token; without the token
-nobody else can take that seat. After 10 minutes away (`--hold-seat`) the seat is freed
-between hands and the chips are kept, as if they had left. A hand that is cancelled by
-`end_game` or `new_game` returns every bet and is not written to the history; after
-`end_game` nothing is dealt until a new game (a `start` from a person begins one). Each hand
-starts when a player sends `start`; with `--next-hand N` the next one starts by itself after N seconds
-instead.
+Rules handled by the server: turn order, check/call/raise options, minimum raise, side pots,
+heads-up blinds, button rotation. After an all-in for less than a full raise, whoever has acted
+already may call or fold but not raise again, unless several of them add up to a full raise. A
+bet that nobody calls goes back to the bettor before the pot is paid, so "wins N" is the pot
+itself. Once at most one player still in the hand has chips to bet with, the hands are shown
+(event `runout`) and the board is dealt out a street at a time (`--runout`). A player who runs
+out of time checks if possible, otherwise folds. A player who disconnects during a hand keeps
+their cards. Once it is their turn they have 30 seconds to come back (`--grace`; the turn timer
+still runs), otherwise they fold; a player who is all-in stays in the hand. They get their seat
+and chips back by joining again with the same name and their token; without the token nobody
+else can take that seat. After 10 minutes away (`--hold-seat`) the seat is freed between hands
+and the chips are kept, as if they had left. A hand that is cancelled by `end_game` or
+`new_game` returns every bet and is not written to the history; after `end_game` nothing is
+dealt until a new game (a `start` from a person begins one). Each hand starts when a player
+sends `start`; with `--next-hand N` the next one starts by itself after N seconds instead.
 
 ## Hand history and stats
 Every finished hand is appended to `hands.jsonl`, one JSON object per line: start stacks,
@@ -741,13 +762,17 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
 - hand ranking (`hand_evaluator.cpp`): every category, kickers, wheel straight, best 5 of 7
 - pot splitting (`pot_calculator.cpp`): main pot, multiple side pots, uncalled bets, odd chips
 - line framing (`line_buffer.h`, `transport.cpp`) across split / merged TCP reads
+- clients that would hold up the others (`outbox.h`, `message_pace.h`): one that never reads is
+  cut off while the game goes on, one that floods too, nothing lost or out of order for the rest
 - browsers (`websocket.cpp`, `transport.cpp`): SHA-1 and base64 against known answers, the
   handshake, frames of every length, messages split over frames or reads, what a browser
   never sends, a whole WebSocket connection from handshake to close, web files served and
   paths outside `web/` refused, WebSockets from other sites refused
 - the fields of `event` and `error` messages
-- coming back after a disconnect: cards kept, the hand played on, folded when the time is up,
-  all-in players left in, the turn timer still applied
+- coming back after a disconnect: cards kept, no time lost before one's turn, the hand played
+  on, folded when the time is up, all-in players left in, the turn timer still applied
+- all-ins dealt out a street at a time: the hands shown first and only then, the uncalled bet
+  back at once, nobody folded by leaving or losing the connection meanwhile, the same result
 - ending and restarting a game: at once for a person alone with bots, never by a bot, the
   hand cancelled with every chip returned and nothing written to the history, standings,
   nothing dealt after the end
@@ -766,7 +791,8 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
   connection taking the seat over with the token
 - the lobby: the main table listed on connecting, join without a table going to it, opening
   tables with their own blinds and chips (and refusing bad names, blinds, chips, passwords,
-  a full lobby), private tables and their password never shown, one table at a time and the
+  a full lobby, more than 5 tables from one address), private tables and their password never
+  shown nor guessed by trying, Chinese names counted in characters, one table at a time and the
   list again on leaving, a refused join staying in the lobby, tables playing independently,
   coming back to a seat after a dropped connection, the host's kick sending to the lobby,
   empty tables closing after 10 minutes but never the main one, which starts afresh after an
@@ -776,8 +802,9 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
   for the next hand, a full table, removal only between hands and only of those bots, the
   button passed on, no play once every person has left
 - the web client (`web/tests`, run by Node): seat and chip positions, what each player's
-  plate says and how far plates shrink so that no two touch, raise sizes, the last-hand
-  review, every string present in both languages with the same placeholders
+  plate says, how far plates shrink and move so that none touches another or the board, raise
+  sizes, the last-hand review, when the screen stays on, every string present in both languages
+  with the same placeholders
 - full hands driven through `table::on_message` with a fake clock: state reaching every
   player after every action, private hole cards, minimum raises, all-ins, turn timer,
   disconnect and reconnect (with and without the token), the next-hand countdown,

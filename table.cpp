@@ -9,6 +9,7 @@
 #include "bot.h"
 #include "hand_evaluator.h"
 #include "pot_calculator.h"
+#include "text.h"
 #include <numeric>
 
 static int64_t steady_ms(){
@@ -145,26 +146,26 @@ void table::on_disconnect(int client){
   if(check_vote()){
     return;
   }
-  bool playing = current_stage != WAITING && p.in_hand;
 
-  // A reloaded page or a network hiccup should not cost the hand: keep the
-  // cards for a while. A player who is all-in has nothing left to decide and
-  // simply stays in.
-  if(playing && config.disconnect_grace_seconds > 0){
-    if(p.all_in){
-      event(p.name + " disconnected", {{"kind", "disconnected"}, {"name", p.name}});
+  // A locked phone, a reloaded page or a network hiccup should not cost the
+  // hand: the cards stay. The time to come back runs only while everyone waits
+  // for them, that is, on their turn (see begin_turn). A player with nothing
+  // left to decide simply stays in.
+  int grace = config.disconnect_grace_seconds;
+  bool still_to_act = current_stage != WAITING && p.in_hand && !settled(p);
+  std::string text = p.name + " disconnected";
+  json data = {{"kind", "disconnected"}, {"name", p.name}};
+  if(still_to_act && grace > 0){
+    bool later = turn != s;
+    if(!later){
+      p.away_until = now_ms() + grace * 1000LL;
     }
-    else{
-      p.away_until = now_ms() + config.disconnect_grace_seconds * 1000LL;
-      event(p.name + " disconnected (" + std::to_string(config.disconnect_grace_seconds) + " s to come back)",
-            {{"kind", "disconnected"}, {"name", p.name}, {"grace", config.disconnect_grace_seconds}});
-    }
-    broadcast_state();
-    return;
+    text += " (" + std::to_string(grace) + " s to come back" + (later ? " once it is their turn)" : ")");
+    data["grace"] = grace;
+    data["later"] = later;
   }
-
-  event(p.name + " disconnected", {{"kind", "disconnected"}, {"name", p.name}});
-  if(playing && fold_absent(s)){
+  event(text, data);
+  if(still_to_act && grace <= 0 && fold_absent(s)){
     return;
   }
   broadcast_state();
@@ -174,7 +175,6 @@ void table::on_disconnect(int client){
 // hand, in which case everyone has already been sent the new state.
 bool table::fold_absent(int s){
   player& p = *seats[s];
-  p.away_until = 0;
   fold_seat(s);
   record_action(s, "fold", 0, 0, "disconnected");
   event(p.name + " folds (disconnected)", {{"kind", "fold"}, {"name", p.name}, {"reason", "disconnected"}});
@@ -195,10 +195,7 @@ void table::handle_join(int client, const json& msg){
     return;
   }
   std::string name = msg["name"].get<std::string>();
-  name.erase(0, name.find_first_not_of(' '));
-  name.erase(name.find_last_not_of(' ') + 1);
-  bool printable = std::all_of(name.begin(), name.end(), [](char c){ return (unsigned char)c >= 0x20; });
-  if(name.empty() || name.size() > 24 || !printable){
+  if(!clean_name(name)){
     send_error(client, "name must be 1-24 printable characters", "name_invalid");
     return;
   }
@@ -617,7 +614,6 @@ void table::remove_player(int s, bool kicked, const std::string& by){
   }
   p.connected = false;
   p.socket = -1;
-  p.away_until = 0;
   p.leaving = true;           // keeps the token: it brings the chips back later
   json data = {{"kind", kicked ? "kicked" : "left"}, {"name", name}};
   if(!by.empty()) data["by"] = by;
@@ -636,7 +632,7 @@ void table::remove_player(int s, bool kicked, const std::string& by){
   if(check_vote()){
     return;
   }
-  if(p.in_hand && !p.all_in){
+  if(p.in_hand && !settled(p)){
     std::string reason = kicked ? "kicked" : "left";
     fold_seat(s);
     record_action(s, "fold", 0, 0, reason);
@@ -797,9 +793,7 @@ void table::handle_chat(int client, const json& msg){
       send_error(client, "say something: the message is empty", "chat_empty");
       return;
     }
-    // Characters, not bytes: Chinese takes three bytes a character.
-    int chars = std::count_if(text.begin(), text.end(), [](char c){ return ((unsigned char)c & 0xC0) != 0x80; });
-    if(chars > CHAT_MAX_CHARS){
+    if(characters(text) > CHAT_MAX_CHARS){
       send_error(client, "a message can be at most " + std::to_string(CHAT_MAX_CHARS) + " characters", "chat_long");
       return;
     }
@@ -965,9 +959,22 @@ bool table::kick(const std::string& name, std::string& error){
   return false;
 }
 
+bool table::holds_place(std::string name, const std::string& token) const{
+  auto theirs = [&](const auto& p){ return p.name == name && p.token == token; };
+  return !token.empty() && clean_name(name) &&
+         (std::any_of(seats.begin(), seats.end(), [&](const std::unique_ptr<player>& p){ return theirs(*p); }) ||
+          std::any_of(departed.begin(), departed.end(), theirs));
+}
+
 int table::people_seated() const{
   return std::count_if(seats.begin(), seats.end(), [](const std::unique_ptr<player>& p){
     return !p->bot && !p->leaving;
+  });
+}
+
+int table::bots_seated() const{
+  return std::count_if(seats.begin(), seats.end(), [](const std::unique_ptr<player>& p){
+    return p->bot && !p->leaving;
   });
 }
 
@@ -986,10 +993,9 @@ std::string table::roster() const{
     const player& p = *seats[i];
     std::string what = p.house ? "bot (" + p.style + ")" : p.bot ? "bot" : "person";
     std::string where = p.leaving ? "leaving" : !p.connected ? "disconnected" : p.idle ? "not responding" : "here";
-    char line[160];
-    snprintf(line, sizeof(line), "  %2zu  %-24s %6d chips  %-14s %s\n",
-             i, p.name.c_str(), p.stack, what.c_str(), where.c_str());
-    out += line;
+    char line[80];
+    snprintf(line, sizeof(line), " %6d chips  %-14s ", p.stack, what.c_str());
+    out += (i < 10 ? "   " : "  ") + std::to_string(i) + "  " + padded(p.name, 24) + line + where + "\n";
   }
   return out;
 }
@@ -1008,6 +1014,7 @@ void table::cancel_hand(){
   current_stage = WAITING;
   host_seen = now_ms();
   turn = -1;
+  runout_at = 0;
   current_bet = 0;
   next_hand_at = 0;
   reveal_cards = false;
@@ -1108,23 +1115,6 @@ void table::tick(){
   if(!vote_kind.empty() && !check_vote() && vote_kind.empty()){
     broadcast_state();
   }
-  // Players who disconnected during this hand and did not come back in time.
-  if(current_stage != WAITING){
-    for(size_t i = 0; i < seats.size(); i++){
-      player& p = *seats[i];
-      if(p.away_until == 0 || now_ms() < p.away_until){
-        continue;
-      }
-      p.away_until = 0;
-      if(!p.in_hand || p.connected){
-        continue;   // folded on the turn timer meanwhile
-      }
-      if(fold_absent(i)){
-        return;     // the turn moved on or the hand ended: the rest waits for the next tick
-      }
-      broadcast_state();
-    }
-  }
   if(current_stage == WAITING){
     if(free_abandoned_seats()){
       broadcast_state();
@@ -1148,17 +1138,28 @@ void table::tick(){
     }
     return;
   }
-  if(turn >= 0 && seats[turn]->house){
-    if(now_ms() >= bot_move_at){
-      play_house_bot(turn);
+  if(runout_at > 0){
+    if(now_ms() >= runout_at){
+      run_out();
     }
     return;
   }
   if(turn < 0){
     return;
   }
+  if(seats[turn]->house){
+    if(now_ms() >= bot_move_at){
+      play_house_bot(turn);
+    }
+    return;
+  }
   int s = turn;
   player& p = *seats[s];
+  // They lost the connection and did not come back in time.
+  if(p.away_until > 0 && now_ms() >= p.away_until){
+    fold_absent(s);
+    return;
+  }
   // Whoever is sitting out may still hold cards from this hand: no more waiting.
   bool waited = !p.idle;
   if(waited && (config.turn_seconds <= 0 || now_ms() < turn_deadline)){
@@ -1221,7 +1222,8 @@ bool table::start_hand(){
   record = {{"hand", hand_count}, {"started_at", utc_now()},
             {"blinds", {config.small_blind, config.big_blind}},
             {"dealer", dealer}, {"small_blind", small_blind_seat}, {"big_blind", big_blind_seat},
-            {"players", json::array()}, {"actions", json::array()}};
+            {"players", json::array()}, {"actions", json::array()},
+            {"returned", json::array()}};   // uncalled bets handed back: in the actions, not in the pot
   if(config.table_id > 0){
     record["table"] = {{"id", config.table_id}, {"name", config.table_name}};
   }
@@ -1290,6 +1292,11 @@ bool table::apply_action(int s, const std::string& action, int amount, std::stri
       error = "not enough chips to raise: call (all-in) or fold";
       return false;
     }
+    if(!may_raise(p)){
+      error = "you have acted already, and an all-in for less than a full raise does not let you raise again: "
+              "call or fold";
+      return false;
+    }
     int min_to = std::min(get_min_raise_to(), max_to);
     if(amount < min_to || amount > max_to){
       error = "raise must be to between " + std::to_string(min_to) + " and " + std::to_string(max_to);
@@ -1322,6 +1329,9 @@ bool table::apply_action(int s, const std::string& action, int amount, std::stri
 // After any change: give the turn to the next player, deal the next street,
 // or end the hand.
 void table::continue_hand(int from){
+  if(turn >= 0){
+    seats[turn]->away_until = 0;   // nobody is waiting for them any more
+  }
   if(count_in_hand() <= 1){
     finish_hand();
     return;
@@ -1338,14 +1348,44 @@ void table::continue_hand(int from){
       finish_hand();
       return;
     }
+    // Everyone (or all but one) is all-in: no more betting, only the rest of the board.
+    bool betting = count_can_act() >= 2;
+    if(!betting && config.runout_ms > 0){
+      begin_runout();
+      return;
+    }
     deal_next_street();
-    if(count_can_act() >= 2){
+    if(betting){
       begin_turn(next_seat(dealer, [this](const player& p){ return needs_to_act(p); }));
       broadcast_state();
       return;
     }
-    // Everyone (or all but one) is all-in: no betting, keep dealing.
   }
+}
+
+// Nobody can bet any more: the hands are turned up, and tick() deals the rest
+// of the board a street at a time, so that everyone can follow it.
+void table::begin_runout(){
+  turn = -1;
+  reveal_cards = true;
+  runout_at = now_ms() + config.runout_ms;
+  return_uncalled();
+  current_bet = 0;
+  for(const auto& p : seats){
+    current_bet = std::max(current_bet, p->round_bet);
+  }
+  event("No more betting: the hands are shown, the rest of the board follows", {{"kind", "runout"}});
+  broadcast_state();
+}
+
+void table::run_out(){
+  if(current_stage == RIVER){
+    finish_hand();
+    return;
+  }
+  deal_next_street();
+  runout_at = now_ms() + config.runout_ms;
+  broadcast_state();
 }
 
 void table::deal_next_street(){
@@ -1372,15 +1412,13 @@ void table::deal_next_street(){
   }
 }
 
-void table::finish_hand(){
-  int n = seats.size();
-
-  // A bet that nobody matched goes back to the bettor before the pot is paid.
-  // Those chips were never at risk, so they are not part of the pot and not
-  // part of what the winner "wins". It is whatever the biggest contribution
-  // exceeds the second biggest by.
+// A bet that nobody matched goes back to the bettor before the pot is paid.
+// Those chips were never at risk, so they are not part of the pot and not
+// part of what the winner "wins". It is whatever the biggest contribution
+// exceeds the second biggest by.
+void table::return_uncalled(){
   int top = -1, second = 0;
-  for(int i = 0; i < n; i++){
+  for(int i = 0; i < (int)seats.size(); i++){
     int put = seats[i]->total_bet;
     if(top < 0 || put > seats[top]->total_bet){
       if(top >= 0){
@@ -1392,16 +1430,24 @@ void table::finish_hand(){
       second = std::max(second, put);
     }
   }
-  json returned = json::array();
-  if(top >= 0 && seats[top]->in_hand && seats[top]->total_bet > second){
-    player& p = *seats[top];
-    int back = p.total_bet - second;
-    p.total_bet -= back;
-    p.stack += back;
-    returned.push_back({{"seat", top}, {"name", p.name}, {"amount", back}});
-    event("Uncalled bet of " + std::to_string(back) + " returned to " + p.name,
-          {{"kind", "uncalled"}, {"name", p.name}, {"amount", back}});
+  if(top < 0 || !seats[top]->in_hand || seats[top]->total_bet <= second){
+    return;
   }
+  player& p = *seats[top];
+  int back = p.total_bet - second;
+  p.total_bet -= back;
+  p.round_bet = std::max(0, p.round_bet - back);
+  p.stack += back;
+  p.all_in = false;       // they have chips again
+  record["returned"].push_back({{"seat", top}, {"name", p.name}, {"amount", back}});
+  event("Uncalled bet of " + std::to_string(back) + " returned to " + p.name,
+        {{"kind", "uncalled"}, {"name", p.name}, {"amount", back}});
+}
+
+void table::finish_hand(){
+  int n = seats.size();
+  runout_at = 0;
+  return_uncalled();
   std::vector<int> contributions(n, 0);
   std::vector<bool> in_hand(n, false);
   std::vector<int> scores(n, 0);
@@ -1443,7 +1489,6 @@ void table::finish_hand(){
   }
   record["board"] = board_codes;
   record["pot"] = std::accumulate(contributions.begin(), contributions.end(), 0);
-  record["returned"] = returned;   // uncalled bets handed back: in the actions, not in the pot
   record["showdown"] = json::array();
   if(showdown){
     for(int i = 0; i < n; i++){
@@ -1494,9 +1539,12 @@ void table::finish_hand(){
 }
 
 void table::begin_turn(int s){
+  player& p = *seats[s];
   turn = s;
-  bot_move_at = seats[s]->house ? now_ms() + config.bot_delay_ms : 0;
+  bot_move_at = p.house ? now_ms() + config.bot_delay_ms : 0;
   turn_deadline = config.turn_seconds > 0 ? now_ms() + config.turn_seconds * 1000LL : 0;
+  // Someone who lost the connection: only now does anyone wait for them.
+  p.away_until = p.connected ? 0 : now_ms() + config.disconnect_grace_seconds * 1000LL;
 }
 
 void table::fold_seat(int s){
@@ -1563,6 +1611,20 @@ bool table::needs_to_act(const player& p) const{
   return p.in_hand && !p.all_in && (!p.acted || p.round_bet < current_bet);
 }
 
+// After a full raise everyone may raise again. An all-in for less does not do
+// that: whoever has acted already may only call or fold, unless what they now
+// have to add (after several such all-ins, say) comes to a full raise.
+bool table::may_raise(const player& p) const{
+  int owed = to_call(p);
+  return p.stack > owed && (!p.acted || owed >= last_raise_size);
+}
+
+// In the hand with nothing left to decide: all-in, or only cards to come.
+// Such a player stays in whatever happens to them or their connection.
+bool table::settled(const player& p) const{
+  return p.all_in || runout_at > 0;
+}
+
 int table::count_in_hand() const{
   return std::count_if(seats.begin(), seats.end(), [](const std::unique_ptr<player>& p){ return p->in_hand; });
 }
@@ -1573,6 +1635,16 @@ int table::count_can_act() const{
 
 int table::to_call(const player& p) const{
   return std::max(0, current_bet - p.round_bet);
+}
+
+// What a player's cards make with the board so far ("" before the flop).
+std::string table::made_hand(const player& p) const{
+  if(p.cards[0] == nullptr || board_count < 3){
+    return "";
+  }
+  const Card* cards[7] = {p.cards[0], p.cards[1]};
+  std::copy(board, board + board_count, cards + 2);
+  return hand_category_name(hand_category_of(evaluate_best(cards, 2 + board_count)));
 }
 
 int table::get_pot() const{
@@ -1695,8 +1767,11 @@ json table::state_for(int viewer) const{
       s["house"] = true;     // run by the server: the host may remove it between hands
       s["style"] = p.style;
     }
+    if(!p.connected && p.in_hand && current_stage != WAITING){
+      s["in_hand"] = true;   // gone ("disconnected", "left"), but the cards are still in play
+    }
     if(p.away_until > 0){
-      // disconnected but still holding cards: seconds left to come back
+      // everyone is waiting for someone who disconnected: seconds left to come back
       s["reconnect_in"] = std::max<int64_t>(0, (p.away_until - now_ms() + 999) / 1000);
     }
     bool show = p.cards[0] != nullptr && ((int)i == viewer || (reveal_cards && p.in_hand));
@@ -1706,8 +1781,8 @@ json table::state_for(int viewer) const{
     else{
       s["cards"] = nullptr;
     }
-    if(reveal_cards && p.in_hand && p.score > 0){
-      s["hand"] = hand_category_name(hand_category_of(p.score));
+    if(reveal_cards && p.in_hand && board_count >= 3){
+      s["hand"] = made_hand(p);
     }
     seat_list.push_back(s);
   }
@@ -1715,12 +1790,7 @@ json table::state_for(int viewer) const{
 
   // The viewer's current best hand, once there is a flop.
   if(viewer >= 0 && viewer < (int)seats.size() && seats[viewer]->cards[0] && board_count >= 3){
-    const player& p = *seats[viewer];
-    const Card* cards[7] = {p.cards[0], p.cards[1]};
-    for(int i = 0; i < board_count; i++){
-      cards[2 + i] = board[i];
-    }
-    st["your_hand"] = hand_category_name(hand_category_of(evaluate_best(cards, 2 + board_count)));
+    st["your_hand"] = made_hand(*seats[viewer]);
   }
 
   if(current_stage != WAITING && turn == viewer && viewer >= 0){
@@ -1728,7 +1798,7 @@ json table::state_for(int viewer) const{
     int call_amount = to_call(p);
     json actions = {{"fold", true}, {"check", call_amount == 0},
                     {"call", call_amount > 0 ? std::min(call_amount, p.stack) : 0}};
-    if(p.stack > call_amount){
+    if(may_raise(p)){
       int max_to = p.round_bet + p.stack;
       actions["raise"] = {{"min", std::min(get_min_raise_to(), max_to)}, {"max", max_to}};
     }

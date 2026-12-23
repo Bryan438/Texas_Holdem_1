@@ -22,6 +22,8 @@ const STRINGS = {
     'table.blinds': 'blinds {sb}/{bb}',
     'table.chips': '{n} chips',
     'table.people': '{n} of {max} seated',
+    'table.people.bot': '{n} seated + {bots} bot ({max} seats)',
+    'table.people.bots': '{n} seated + {bots} bots ({max} seats)',
     'table.playing': 'playing',
     'table.host': 'host {name}',
     'table.enter': 'Sit down',
@@ -204,6 +206,8 @@ const STRINGS = {
     'hand.Straight flush': 'Straight flush',
     'event.disconnected': '{name} disconnected',
     'event.disconnected.grace': '{name} disconnected ({grace} s to come back)',
+    'event.disconnected.later': '{name} disconnected: the cards stay, with {grace} s to come back once it is their turn',
+    'event.runout': 'No more betting: the hands are shown, the rest of the board follows',
     'event.reconnected': '{name} reconnected',
     'event.seat_freed': '{name} has been away too long: the seat is free, the chips are kept',
     'event.game_over': '{name} ended the game',
@@ -287,6 +291,8 @@ const STRINGS = {
     'error.bad_chips': 'Starting chips must be 20 to 500 big blinds.',
     'error.bad_password': 'Wrong password.',
     'error.lobby_full': 'The lobby is full: no more tables can be opened right now.',
+    'error.too_many_tables': 'You have enough tables open. One closes by itself once nobody has been at it for a while.',
+    'error.password_wait': 'Too many wrong passwords. Try again in a minute.',
     'error.no_table': 'That table is gone. Pick another one.',
     'error.at_table': 'Leave your table first.',
   },
@@ -308,6 +314,8 @@ const STRINGS = {
     'table.blinds': '盲注 {sb}/{bb}',
     'table.chips': '起始 {n} 筹码',
     'table.people': '{n}/{max} 人',
+    'table.people.bot': '{n} 人 + {bots} 机器人（{max} 座）',
+    'table.people.bots': '{n} 人 + {bots} 机器人（{max} 座）',
     'table.playing': '正在打',
     'table.host': '房主 {name}',
     'table.enter': '坐下',
@@ -490,6 +498,8 @@ const STRINGS = {
     'hand.Straight flush': '同花顺',
     'event.disconnected': '{name} 掉线了',
     'event.disconnected.grace': '{name} 掉线了，{grace} 秒内回来可以继续这一手',
+    'event.disconnected.later': '{name} 掉线了，牌先留着，轮到时再等 {grace} 秒',
+    'event.runout': '没有人能再下注了：亮出手牌，发完公共牌',
     'event.reconnected': '{name} 重新连上了',
     'event.seat_freed': '{name} 离开太久，座位已空出，筹码会保留',
     'event.game_over': '{name} 结束了牌局',
@@ -573,6 +583,8 @@ const STRINGS = {
     'error.bad_chips': '起始筹码要在 20 到 500 个大盲之间。',
     'error.bad_password': '密码不对。',
     'error.lobby_full': '大厅已满，暂时不能再开新桌。',
+    'error.too_many_tables': '你开的桌已经够多了。没有人的桌过一会儿会自动关掉。',
+    'error.password_wait': '密码错太多次了，过一分钟再试。',
     'error.no_table': '这张桌已经没有了，换一张吧。',
     'error.at_table': '先离开你现在的牌桌。',
   },
@@ -601,7 +613,7 @@ export function eventKey(event) {
   let key = 'event.' + event.kind;
   if (['joined', 'bot_added', 'returned', 'back'].includes(event.kind) && event.next_hand) key += '.next';
   else if (event.kind === 'kicked' && event.by) key += '.by';
-  else if (event.kind === 'disconnected' && event.grace) key += '.grace';
+  else if (event.kind === 'disconnected' && event.grace) key += event.later ? '.later' : '.grace';
   else if (event.kind === 'win' && event.hand) key += '.hand';
   else if ((event.kind === 'fold' || event.kind === 'check') && event.reason) key += '.' + event.reason;
   else if (['call', 'bet', 'raise'].includes(event.kind) && event.allin) key += '.allin';

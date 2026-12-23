@@ -1,6 +1,8 @@
 #ifndef _LOBBY_H_
 #define _LOBBY_H_
 
+#include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -9,6 +11,8 @@
 
 struct lobby_limits{
   int max_tables = 20;          // tables open at once, the main table included
+  int tables_per_visitor = 5;   // ...and at most this many opened by one visitor (0 = no limit)
+  int password_tries = 5;       // wrong passwords one visitor may try in a minute (0 = no limit)
   int idle_close_seconds = 600; // a table nobody is at closes after this long (not the main one)
   int main_reset_seconds = 3600; // the main table starts afresh once nothing has been connected
                                  // to it for this long (0 = never)
@@ -25,7 +29,8 @@ struct lobby_limits{
 //       blinds one of 1/2, 2/5, 5/10; chips 20 to 500 big blinds (default 100);
 //       password optional (a private table). Answer: {"type":"table_created","table":3}
 //   {"type":"join","table":3,"name":"Ann","password":"...","token":"..."}
-//       without "table": the main table, so older clients and thbot still work
+//       without "table": the main table, so older clients and thbot still work;
+//       a seat's own name and token need no password
 //   {"type":"close_table"}   the host closes the table they sit at (not the main
 //       one): everyone there gets {"type":"left","reason":"closed","by":"Ann"}
 //       ("by" is left out when the server closed it)
@@ -43,6 +48,10 @@ class lobby: public observer{
     void on_disconnect(int client) override;
     void tick();
 
+    // Who is behind a connection, for the limits per visitor: the address it
+    // comes from ("" = not known, then the connection stands for itself).
+    void set_address_of(std::function<std::string(int)> fn){ address_of = fn; }
+
     // The server's console.
     std::string list() const;
     std::string roster() const;
@@ -59,6 +68,7 @@ class lobby: public observer{
     struct entry{
       int id = 0;
       std::string password;           // "" = anyone may sit down
+      std::string opened_by;          // the visitor who did ("" = the server)
       bool permanent = false;
       int64_t empty_since = 0;        // nobody here since (lobby clock), 0 = someone is
       std::unique_ptr<table> game;
@@ -73,6 +83,9 @@ class lobby: public observer{
     int next_id = MAIN;
     std::set<int> clients;            // every connection
     std::map<int, int> seated_at;     // connection -> table id
+    std::function<std::string(int)> address_of;
+    std::map<std::string, std::deque<int64_t>> wrong_passwords;   // visitor -> when they last tried one
+    static constexpr int PASSWORD_WINDOW_MS = 60000;
 
     int open_table(const std::string& name, int small_blind, int big_blind, int chips,
                    const std::string& password, bool permanent);
@@ -82,6 +95,8 @@ class lobby: public observer{
     void handle_close(int client, int id);
     void handle_create(int client, const json& msg);
     void handle_join(int client, const json& msg);
+    std::string visitor(int client) const;
+    bool guessed_too_often(const std::string& who) const;
     void sync(int id);
     json describe(const entry& e) const;
     json lobby_message() const;

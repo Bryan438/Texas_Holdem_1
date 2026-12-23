@@ -4,7 +4,8 @@
 // draws whatever the last "state" message says.
 
 import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds, toCall, connectionCheck, lastMoves, seatLine, isOut, plateFit, besideBoard } from './logic.js';
+         boardOn, formatChips, formatSeconds, toCall, connectionCheck, lastMoves, seatLine, isOut, plateFit, besideBoard,
+         clearOfBoard, namedAfter, screenStaysOn } from './logic.js';
 import { translate, hasString, handName, eventPieces, errorText } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +56,7 @@ const S = {
   dealing: null,               // { hand, at }: cards of this hand are on their way
   sheet: false,                // on a phone: the log/chat sheet is up
   shape: null,                 // on a phone: the seats' ring, height over width, when last drawn
+  played: 0,                   // when a hand was last going on, or the page last touched (ms)
 };
 
 const t = (key, params) => translate(S.lang, key, params);
@@ -158,6 +160,7 @@ function lostConnection(ws) {
   if (S.ws !== ws) return;
   S.ws = null;
   S.online = false;
+  S.creating = null;           // whether that table was opened, nobody will tell us
   renderConnection();
   setTimeout(connect, 2000);   // the seat is kept: rejoining with the token takes it back
 }
@@ -306,7 +309,14 @@ function onMessage(m) {
       S.rejoining = false;
       S.joined = false;
       S.state = null;
-      S.joinError = m;
+      // What can be put right in the window that asked is said there; the
+      // rest (the name is taken, the table is gone) in the lobby behind it.
+      const box = S.creating ? $('create') : ['bad_password', 'password_wait'].includes(m.code) ? $('password') : null;
+      const inside = box && box.open;
+      if (inside) dialogError(box, errorText(S.lang, m));
+      if (inside && box === $('password')) $('table-password').select();   // to write it again
+      for (const dialog of document.querySelectorAll('dialog[open]')) if (dialog !== box) dialog.close();
+      S.joinError = inside ? null : m;
       S.creating = null;
       forgetTable();
       renderScreen();
@@ -392,9 +402,9 @@ function renderLobby() {
         el('div', { class: 'tmeta' }, [
           t('table.blinds', { sb: tb.blinds[0], bb: tb.blinds[1] }),
           t('table.chips', { n: formatChips(tb.chips) }),
-          t('table.people', { n: tb.seats, max: tb.max }),
+          t('table.people' + (tb.bots > 1 ? '.bots' : tb.bots > 0 ? '.bot' : ''), { n: tb.people, bots: tb.bots, max: tb.max }),
           tb.host ? t('table.host', { name: tb.host }) : null,
-        ].filter(Boolean).join(' · '))),
+        ].filter(Boolean).map((words, i) => [i > 0 ? ' · ' : null, el('span', {}, words)]).flat())),
       el('button', { class: 'get', type: 'button', disabled: tb.seats >= tb.max,
                      onclick: () => enterTable(tb) }, t('table.enter')))));
   }
@@ -436,16 +446,25 @@ function sitAt(id, password) {
   if (S.online) sendJoin();   // otherwise it is sent as soon as the connection opens
 }
 
+// Something is wrong with what was asked for in this window.
+function dialogError(box, text) {
+  box.querySelector('.error').textContent = text;
+}
+
 function askPassword(tb) {
   const box = $('password');
   const input = el('input', { id: 'table-password', type: 'password', maxlength: 32, autocomplete: 'off' });
-  const go = () => { if (input.value) sitAt(tb.id, input.value); };
+  const go = () => {
+    if (!input.value) return;
+    dialogError(box, '');
+    sitAt(tb.id, input.value);
+  };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   fill(box,
     el('div', { class: 'head' },
       el('h2', {}, t('password.title', { name: tableName(tb.id, tb.name) })),
       el('button', { class: 'quiet', type: 'button', onclick: () => box.close() }, t('summary.close'))),
-    el('div', { class: 'body form-grid' }, input),
+    el('div', { class: 'body form-grid' }, input, el('p', { class: 'error', role: 'alert' })),
     el('div', { class: 'foot' }, el('button', { class: 'primary', type: 'button', onclick: go }, t('password.button'))));
   box.showModal();
   input.focus();
@@ -458,7 +477,8 @@ function showCreate() {
   const name = myName();
   if (!name) return;
   const box = $('create');
-  const tname = el('input', { id: 'create-name', maxlength: 24, value: t('create.default', { name }) });
+  const tname = el('input', { id: 'create-name', maxlength: 24,
+                              value: namedAfter(name, (short) => t('create.default', { name: short }), 24) });
   const blinds = el('select', { id: 'create-blinds' },
     BLINDS.map(([sb, bb], i) => el('option', { value: i }, `${sb}/${bb}`)));
   const chips = el('select', { id: 'create-chips' });
@@ -471,6 +491,9 @@ function showCreate() {
   fillChips();
   const password = el('input', { id: 'create-password', type: 'password', maxlength: 32, autocomplete: 'new-password' });
   const go = () => {
+    if (S.creating) return;   // asked already
+    if (!S.online) return dialogError(box, t('conn.offline'));
+    dialogError(box, '');
     const [sb, bb] = BLINDS[Number(blinds.value)];
     S.creating = { password: password.value };
     S.joinError = null;
@@ -485,7 +508,8 @@ function showCreate() {
       el('label', { for: 'create-name' }, t('create.name')), tname,
       el('label', { for: 'create-blinds' }, t('create.blinds')), blinds,
       el('label', { for: 'create-chips' }, t('create.chips')), chips,
-      el('label', { for: 'create-password' }, t('create.password')), password),
+      el('label', { for: 'create-password' }, t('create.password')), password,
+      el('p', { class: 'error', role: 'alert' })),
     el('div', { class: 'foot' }, el('button', { class: 'primary', type: 'button', onclick: go }, t('create.button'))));
   box.showModal();
 }
@@ -544,10 +568,8 @@ function renderSeats(st) {
   for (const seat of st.seats) {
     const at = seatPosition(seat.seat, st.you, st.seats.length, 1, S.shape);
     const mine = seat.seat === st.you;
-    // Disconnected in the middle of a hand: still holding cards, for a while.
-    const away = live && seat.reconnect_in != null;
-    const out = !away && isOut(seat);
-    const holding = live && (seat.status === 'active' || seat.status === 'allin' || away);
+    const out = isOut(seat);
+    const holding = live && (seat.status === 'active' || seat.status === 'allin' || seat.in_hand);
 
     let cards = [];
     if (seat.cards) cards = seat.cards.map(cardEl);
@@ -613,16 +635,28 @@ function renderSeats(st) {
 function lineEl(st, seat, move) {
   const { key, style, n, hand } = seatLine(st, seat, move);
   const words = t(key, { n: formatChips(n), hand: handName(S.lang, hand) });
-  return el('div', { class: 'line ' + style, title: style === 'away' ? null : words,
-                     'data-away-until': style === 'away' ? Date.now() + n * 1000 : null },
+  const waiting = key === 'status.away';
+  return el('div', { class: 'line ' + style, title: waiting ? null : words,
+                     'data-away-until': waiting ? Date.now() + n * 1000 : null },
             words, style === 'turn' && S.turnEndsAt ? [' ', el('span', { class: 'timer' })] : null);
 }
 
-// Many players at a small table: every plate shrinks, just enough that no two touch.
+// Many players at a small table: every plate shrinks, just enough that no two
+// touch; and those at the sides make way for the cards in the middle.
 function fitPlates() {
-  const ring = $('seats');
+  const ring = $('seats'), seats = [...ring.querySelectorAll('.seat')], least = 0.65;
+  for (const seat of seats) seat.style.marginLeft = '';
   ring.style.setProperty('--fit', 1);
-  ring.style.setProperty('--fit', plateFit([...ring.querySelectorAll('.seat')].map((seat) => boxOn(ring, seat)), 6, 0.65));
+  const fit = plateFit(seats.map((seat) => boxOn(ring, seat)), 6, least);
+  ring.style.setProperty('--fit', fit);
+  const cards = document.querySelector('#center .board');
+  if (!cards) return;
+  const plates = seats.map((seat) => boxOn(ring, seat)), table = boxOn(ring, $('table'));
+  const edge = table.width / 2 + 6;        // a little into the margin around the table
+  const across = clearOfBoard(plates, boxOn(ring, cards), 4, table.x - edge, table.x + edge);
+  seats.forEach((seat, i) => { seat.style.marginLeft = across[i] - plates[i].x + 'px'; });
+  // Nearer to their neighbours now, perhaps.
+  ring.style.setProperty('--fit', fit * plateFit(plates.map((plate, i) => ({ ...plate, x: across[i] })), 6, least / fit));
 }
 
 // Where something lies on the ring: its middle and its size.
@@ -781,14 +815,18 @@ function animateChange(prev, st, before) {
     flipIn(board.slice(prev.board.length, st.board.length), gathered ? 250 : 0);
   }
 
-  // The hand is over: cards shown at the showdown turn over, and the pot
-  // goes to whoever won it.
-  if (sameHand && prev.stage !== 'waiting' && !live) {
+  // Hands that are shown turn over: at the showdown, or before it when
+  // everyone is all-in.
+  if (sameHand && prev.stage !== 'waiting') {
     for (const seat of st.seats) {
       const had = prev.seats[seat.seat];
       const node = seatNode(seat.seat);
       if (seat.cards && had && !had.cards && node) flipIn([...node.querySelectorAll('.cards .card')]);
     }
+  }
+
+  // The hand is over: the pot goes to whoever won it.
+  if (sameHand && prev.stage !== 'waiting' && !live) {
     const from = before.pot || middleOf($('center'));
     for (const r of st.result || []) {
       const node = seatNode(r.seat);
@@ -1299,8 +1337,56 @@ function notice(text) {
   S.noticeTimer = setTimeout(() => { $('notice').textContent = ''; }, 5000);
 }
 
+// ---------------------------------------------------------------- the screen
+// A phone that locks itself cuts the connection, and whoever is not back in
+// time loses the hand. So the screen stays on while you play.
+
+const awake = { lock: null, asking: false, retryAt: 0 };
+
+async function keepAwake() {
+  const now = Date.now();
+  if (S.online && S.state && S.state.stage !== 'waiting') S.played = now;
+  const wanted = S.joined && !document.hidden && screenStaysOn(S.state, now, S.played);
+  if (!wanted) {
+    if (awake.lock) awake.lock.release().catch(() => {});
+    awake.lock = null;
+    return;
+  }
+  if (awake.lock || awake.asking || now < awake.retryAt || !navigator.wakeLock) return;
+  awake.asking = true;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    awake.lock = lock;
+    // The browser lets go by itself whenever the page is out of sight.
+    lock.addEventListener('release', () => { if (awake.lock === lock) awake.lock = null; });
+  }
+  catch {
+    awake.retryAt = now + 30000;   // battery saving, or it wants a touch first
+  }
+  awake.asking = false;
+}
+
+// Some browsers only agree right after a touch or a key.
+for (const kind of ['pointerup', 'touchend', 'keydown']) {
+  document.addEventListener(kind, () => {
+    S.played = Date.now();
+    awake.retryAt = 0;
+    keepAwake();
+  }, { capture: true, passive: true });
+}
+
+// Back from a locked screen or another app: the connection may have died
+// meanwhile without a word.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  S.heard = S.asked = 0;
+  checkConnection();
+  keepAwake();
+});
+
 // Clocks that run between messages from the server.
 function tick() {
+  keepAwake();
   for (const [name, bubble] of S.bubbles) {
     if (Date.now() < bubble.until) continue;
     S.bubbles.delete(name);

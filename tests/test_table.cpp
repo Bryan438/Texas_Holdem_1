@@ -141,11 +141,41 @@ TEST(table_short_all_in_does_not_reopen_betting){
   h.act(1, "raise", 12);                      // all-in for only 2 more: not a full raise
   CHECK_EQ(h.t.get_current_bet(), 12);
   CHECK_EQ(h.t.get_min_raise_to(), 20);       // still based on the raise of 8
+  // Seat 2 has not acted yet: it may still raise.
+  CHECK_EQ(h.last(harness::client(2), "state")["actions"]["raise"].value("min", 0), 20);
   h.act(2, "call");
-  // Seat 0 must call the extra 2 but has already acted, so it can still act.
+  // Seat 0 must pay the extra 2, but has already acted: call or fold.
+  CHECK_EQ(h.t.get_turn(), 0);
+  json actions = h.last(harness::client(0), "state")["actions"];
+  CHECK_EQ(actions.value("call", 0), 2);
+  CHECK(actions["raise"].is_null());
+  h.act(0, "raise", 60);
+  CHECK(h.last(harness::client(0), "error").value("message", "").find("less than a full raise") != std::string::npos);
+  CHECK_EQ(h.t.get_current_bet(), 12);
   CHECK_EQ(h.t.get_turn(), 0);
   h.act(0, "call");
   CHECK_EQ(h.t.get_stage(), FLOP);
+}
+
+// Two all-ins that are each too small add up to a full raise for the one who
+// raised before both, but not for the one who called in between.
+TEST(table_short_all_ins_that_add_up_reopen_betting){
+  harness h(5);
+  h.t.set_stack(4, 14);
+  h.t.set_stack(1, 19);
+  h.start();                                  // dealer 0, SB 1, BB 2, seat 3 first
+  h.act(3, "raise", 10);                      // full raise by 8
+  h.act(4, "raise", 14);                      // all-in, 4 more
+  h.act(0, "call");
+  h.act(1, "raise", 19);                      // all-in, 5 more
+  h.act(2, "fold");
+  CHECK_EQ(h.t.get_turn(), 3);
+  json actions = h.last(harness::client(3), "state")["actions"];
+  CHECK_EQ(actions.value("call", 0), 9);      // more than the 8 of a full raise
+  CHECK_EQ(actions["raise"].value("min", 0), 27);
+  h.act(3, "call");
+  CHECK_EQ(h.t.get_turn(), 0);                // had called 14: 5 to add, not a full raise
+  CHECK(h.last(harness::client(0), "state")["actions"]["raise"].is_null());
 }
 
 TEST(table_heads_up_check_down_shows_cards){
