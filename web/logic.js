@@ -66,6 +66,23 @@ export function chipPlace(seat, middle, box, gap) {
   return { x: seat.x + dx * out, y: seat.y + dy * out };
 }
 
+// Chips that would lie on the cards in the middle go beside them instead: the
+// nearest way out that does not end on their player's plate.
+//   chips, board, plate    middles and sizes: { x, y, width, height }
+//   gap                    the room to leave between the chips and the board
+export function besideBoard(chips, board, plate, gap) {
+  const touch = (at, box, room) => Math.abs(at.x - box.x) < (chips.width + box.width) / 2 + room - 0.01
+                                && Math.abs(at.y - box.y) < (chips.height + box.height) / 2 + room - 0.01;
+  if (!touch(chips, board, gap)) return { x: chips.x, y: chips.y };
+  const across = (chips.width + board.width) / 2 + gap, up = (chips.height + board.height) / 2 + gap;
+  const far = (at) => Math.abs(at.x - chips.x) + Math.abs(at.y - chips.y);
+  const ways = [
+    { x: chips.x, y: board.y + (chips.y <= board.y ? -up : up) },
+    { x: board.x + (chips.x <= board.x ? -across : across), y: chips.y },
+  ].sort((a, b) => far(a) - far(b));
+  return ways.find((at) => !touch(at, plate, 0)) || ways[0];
+}
+
 // The raise sizes offered on the viewer's turn, as "raise to" totals for this
 // round. Null when raising is not allowed.
 //   half: call, then add half of what the pot is after calling
@@ -91,6 +108,69 @@ export function toCall(state) {
   if (!me || state.stage === 'waiting' || me.status !== 'active') return 0;
   if (state.actions) return state.actions.call || 0;
   return Math.max(0, Math.min((state.current_bet || 0) - (me.bet || 0), me.stack));
+}
+
+// What each player last did in the betting round now running, from the event
+// log: a Map of name -> kind. New cards, or the end of the hand, wipe it.
+const ROUND_ENDS = ['hand_start', 'flop', 'turn', 'river', 'hand_over', 'hand_cancelled', 'new_game'];
+const MOVES = ['small_blind', 'big_blind', 'fold', 'check', 'call', 'bet', 'raise'];
+export function lastMoves(events) {
+  const moves = new Map();
+  for (let i = events.length - 1; i >= 0 && !ROUND_ENDS.includes(events[i].kind); i--) {
+    const { kind, name } = events[i];
+    if (MOVES.includes(kind) && !moves.has(name)) moves.set(name, kind);
+  }
+  return moves;
+}
+
+// The line under a player's name, as on a televised table: what they just did,
+// what keeps them out, what they won, or else how many big blinds they have.
+//   key     the words, for i18n.js; `n` and `hand` go into them
+//   style   how it looks: turn, allin, won, away, quiet or ''
+// The amount of a move is what now lies in front of the player this round, so
+// it is right for a call too (whose event only says what was added).
+export function seatLine(state, seat, move) {
+  const live = state.stage !== 'waiting';
+  const line = (key, style = '', n = 0, hand = '') => ({ key, style, n, hand });
+  if (live && seat.reconnect_in != null) return line('status.away', 'away', seat.reconnect_in);
+  if (seat.status === 'allin') return seat.bet > 0 ? line('action.allin', 'allin', seat.bet) : line('status.allin', 'allin');
+  const won = live ? null : (state.result || []).find((r) => r.seat === seat.seat);
+  if (won) return won.hand ? line('line.won.hand', 'won', won.amount, won.hand) : line('line.won', 'won', won.amount);
+  if (isOut(seat)) return line('status.' + seat.status, 'quiet');
+  if (live && state.turn === seat.seat) return line(seat.seat === state.you ? 'line.turn.you' : 'line.turn', 'turn');
+  if (seat.hand) return line('line.hand', '', 0, seat.hand);
+  if (live && (move === 'small_blind' || move === 'big_blind')) return line('line.' + move, '', seat.bet);
+  if (live && move === 'check') return line('action.check');
+  if (live && seat.bet > 0) return line(move === 'call' || move === 'raise' ? 'action.' + move : 'action.bet', '', seat.bet);
+  return line('line.blinds', 'quiet', bigBlinds(seat.stack, state.blinds[1]));
+}
+
+// Not playing this hand, or no longer.
+export function isOut(seat) {
+  return ['folded', 'sitting_out', 'idle', 'disconnected', 'busted', 'left'].includes(seat.status);
+}
+
+// A stack in big blinds: whole ones, or one decimal when there are few left.
+export function bigBlinds(stack, blind) {
+  const n = stack / Math.max(1, blind);
+  return n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
+}
+
+// How much the players' plates must shrink so that no two of them touch: 1
+// when they fit as they are, and never less than `least`.
+//   plates  centres and sizes in pixels: { x, y, width, height }
+//   gap     the room to leave between two of them
+export function plateFit(plates, gap, least) {
+  let fit = 1;
+  plates.forEach((a, i) => {
+    for (const b of plates.slice(0, i)) {
+      // Side by side or one above the other: either will do.
+      const across = (Math.abs(a.x - b.x) - gap) / ((a.width + b.width) / 2);
+      const down = (Math.abs(a.y - b.y) - gap) / ((a.height + b.height) / 2);
+      fit = Math.min(fit, Math.max(across, down));
+    }
+  });
+  return Math.max(least, fit);
 }
 
 // Is the connection still alive? A phone that went from Wi-Fi to 4G can hold a

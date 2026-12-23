@@ -3,13 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#151b26">
   <title>Texas Hold'em</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="bar">
-    <h1 id="title"></h1>
+    <!-- The page's name is on the browser's tab; here it is only read aloud. -->
+    <h1 id="title" class="unseen"></h1>
     <span id="meta" class="meta"></span>
     <!-- Once seated. With other people at the table, ending or restarting is put to a vote. -->
     <span id="manage" class="manage" hidden>
@@ -50,7 +52,6 @@
         <div id="seats" class="ring"></div>
       </div>
       <div class="dock">
-        <div id="mine" class="mine"></div>
         <div id="actions" class="actions"></div>
       </div>
       <p id="notice" class="notice" role="alert"></p>

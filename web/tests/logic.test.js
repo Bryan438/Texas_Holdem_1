@@ -1,7 +1,7 @@
 // Run with: node --test web/tests
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
+import { cardParts, seatPosition, chipPlace, besideBoard, plateFit, lastMoves, seatLine, isOut, bigBlinds, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
          boardOn, formatChips, formatSeconds, toCall, connectionCheck } from '../logic.js';
 import { LANGUAGES, translate, handName, eventKey, eventPieces, errorText, allKeys } from '../i18n.js';
 
@@ -86,6 +86,140 @@ test('a bet lies just inside its seat, toward the middle', () => {
   const tiny = chipPlace({ x: 400, y: 230 }, middle, box, 0);
   assert.deepEqual(tiny, { x: 400, y: 200 });
   assert.deepEqual(chipPlace(middle, middle, box, 20), middle);
+});
+
+test('chips make way for the cards in the middle of the table', () => {
+  const chips = (x, y) => ({ x, y, width: 50, height: 20 });
+  const board = { x: 400, y: 200, width: 200, height: 60 };
+  const away = { x: 0, y: 0, width: 100, height: 60 };       // their player's plate, nowhere near
+  // Clear of the cards: they stay where they are.
+  assert.deepEqual(besideBoard(chips(200, 200), board, away, 4), { x: 200, y: 200 });
+  assert.deepEqual(besideBoard(chips(400, 100), board, away, 4), { x: 400, y: 100 });
+  // On them: out by the nearest way, with the gap.
+  assert.deepEqual(besideBoard(chips(400, 185), board, away, 4), { x: 400, y: 156 });
+  assert.deepEqual(besideBoard(chips(410, 215), board, away, 4), { x: 410, y: 244 });
+  assert.deepEqual(besideBoard(chips(290, 185), board, away, 4), { x: 271, y: 185 });
+  assert.deepEqual(besideBoard(chips(510, 215), board, away, 4), { x: 529, y: 215 });
+  // Only just too close still counts.
+  assert.deepEqual(besideBoard(chips(272, 200), board, away, 4), { x: 271, y: 200 });
+  assert.deepEqual(besideBoard(chips(271, 200), board, away, 4), { x: 271, y: 200 });
+  // Not onto their player's plate, unless there is no other way.
+  assert.deepEqual(besideBoard(chips(290, 185), board, { x: 200, y: 200, width: 100, height: 60 }, 4), { x: 290, y: 156 });
+  assert.deepEqual(besideBoard(chips(290, 185), board, { x: 280, y: 180, width: 200, height: 100 }, 4), { x: 271, y: 185 });
+});
+
+test('plates shrink just enough that no two of them touch', () => {
+  const at = (x, y, width = 100, height = 60) => ({ x, y, width, height });
+  assert.equal(plateFit([], 6, 0.5), 1);
+  assert.equal(plateFit([at(0, 0)], 6, 0.5), 1);
+  // Apart sideways, or one above the other: either is enough.
+  assert.equal(plateFit([at(0, 0), at(106, 0)], 6, 0.5), 1);
+  assert.equal(plateFit([at(0, 0), at(10, 66)], 6, 0.5), 1);
+  // Too close: 86 px between centres leaves room for 80 px of plate.
+  assert.equal(plateFit([at(0, 0), at(86, 0)], 6, 0.5), 0.8);
+  // The easier way out is taken, the worst pair decides, sizes may differ.
+  assert.equal(plateFit([at(0, 0), at(86, 60)], 6, 0.5), 0.9);
+  assert.equal(plateFit([at(0, 0), at(86, 0), at(300, 0), at(376, 0)], 6, 0.5), 0.7);
+  assert.equal(plateFit([at(0, 0, 140), at(114, 0, 100)], 6, 0.5), 0.9);
+  // Never less than the least.
+  assert.equal(plateFit([at(0, 0), at(10, 0)], 6, 0.5), 0.5);
+
+  // The size it gives does fit: 12 seats on an oval, whatever the table's shape.
+  for (const [width, height] of [[560, 330], [330, 560], [420, 300]]) {
+    const plates = [...Array(12).keys()].map((seat) => {
+      const p = seatPosition(seat, 0, 12);
+      return { x: p.x / 100 * width, y: p.y / 100 * height, width: 140, height: 62 };
+    });
+    const fit = plateFit(plates, 6, 0.1);
+    assert.ok(fit > 0.3 && fit < 1);
+    plates.forEach((a, i) => plates.slice(0, i).forEach((b) => {
+      assert.ok(Math.abs(a.x - b.x) >= 140 * fit + 5.99 || Math.abs(a.y - b.y) >= 62 * fit + 5.99);
+    }));
+  }
+});
+
+test('the last move of each player is that of the round now running', () => {
+  const log = [
+    { kind: 'join', name: 'Ann' },
+    { kind: 'hand_start', name: 'Cid', hand: 3 },
+    { kind: 'small_blind', name: 'Ann', amount: 1 },
+    { kind: 'big_blind', name: 'Bob', amount: 2 },
+    { kind: 'raise', name: 'Cid', amount: 6, allin: false },
+  ];
+  assert.deepEqual([...lastMoves(log)].sort(), [['Ann', 'small_blind'], ['Bob', 'big_blind'], ['Cid', 'raise']]);
+  // What they do next takes the place of the blind; talk and returns do not count.
+  log.push({ kind: 'call', name: 'Ann', amount: 5, allin: false }, { kind: 'return', name: 'Ann' });
+  assert.equal(lastMoves(log).get('Ann'), 'call');
+  assert.equal(lastMoves(log).get('Bob'), 'big_blind');
+  // New cards: a new round, nobody has done anything yet.
+  log.push({ kind: 'flop', cards: ['Kd', '9d', '9s'] });
+  assert.equal(lastMoves(log).size, 0);
+  log.push({ kind: 'check', name: 'Ann' });
+  assert.deepEqual([...lastMoves(log)], [['Ann', 'check']]);
+  // Nor is anything left of a hand that is over.
+  assert.equal(lastMoves([...log, { kind: 'hand_over', next_hand_in: 5 }]).size, 0);
+  assert.equal(lastMoves([...log, { kind: 'hand_cancelled' }]).size, 0);
+  assert.equal(lastMoves([]).size, 0);
+});
+
+test('the line under a name says the one thing that matters most', () => {
+  const seat = (more) => ({ seat: 1, name: 'Bob', stack: 180, bet: 0, status: 'active', ...more });
+  const table = (more) => ({ stage: 'flop', you: 0, turn: 0, blinds: [1, 2], ...more });
+  const line = (state, s, move) => { const { key, style, n, hand } = seatLine(state, s, move); return [key, style, n, hand]; };
+
+  // What they just did, with what lies in front of them this round.
+  assert.deepEqual(line(table(), seat({ bet: 12 }), 'call'), ['action.call', '', 12, '']);
+  assert.deepEqual(line(table(), seat({ bet: 12 }), 'bet'), ['action.bet', '', 12, '']);
+  assert.deepEqual(line(table(), seat({ bet: 40 }), 'raise'), ['action.raise', '', 40, '']);
+  assert.deepEqual(line(table(), seat(), 'check'), ['action.check', '', 0, '']);
+  assert.deepEqual(line(table(), seat({ bet: 1 }), 'small_blind'), ['line.small_blind', '', 1, '']);
+  assert.deepEqual(line(table(), seat({ bet: 2 }), 'big_blind'), ['line.big_blind', '', 2, '']);
+  // A page opened in the middle of a hand has not heard the move: the bet still shows.
+  assert.deepEqual(line(table(), seat({ bet: 12 }), undefined), ['action.bet', '', 12, '']);
+  // Nothing yet this round: how deep they are.
+  assert.deepEqual(line(table(), seat(), undefined), ['line.blinds', 'quiet', 90, '']);
+
+  // Their turn comes before what they did earlier; for you it is "your turn".
+  assert.deepEqual(line(table({ turn: 1 }), seat({ bet: 2 }), 'big_blind'), ['line.turn', 'turn', 0, '']);
+  assert.deepEqual(line(table({ turn: 1, you: 1 }), seat(), undefined), ['line.turn.you', 'turn', 0, '']);
+
+  // All in: how much, as long as it lies there; later just that they are.
+  assert.deepEqual(line(table(), seat({ stack: 0, bet: 180, status: 'allin' }), 'call'), ['action.allin', 'allin', 180, '']);
+  assert.deepEqual(line(table({ stage: 'river' }), seat({ stack: 0, status: 'allin' }), undefined), ['status.allin', 'allin', 0, '']);
+
+  // Out of the hand, and a lost connection that may still come back.
+  assert.deepEqual(line(table(), seat({ status: 'folded', bet: 2 }), 'fold'), ['status.folded', 'quiet', 0, '']);
+  assert.deepEqual(line(table(), seat({ status: 'sitting_out' }), undefined), ['status.sitting_out', 'quiet', 0, '']);
+  assert.deepEqual(line(table({ turn: 1 }), seat({ status: 'disconnected', reconnect_in: 41 }), 'call'), ['status.away', 'away', 41, '']);
+  assert.deepEqual(line(table({ stage: 'waiting', turn: -1 }), seat({ status: 'disconnected', reconnect_in: 41 }), undefined),
+                   ['status.disconnected', 'quiet', 0, '']);
+
+  // Between hands: who won what with which hand, the hands that were shown, the rest.
+  const over = table({ stage: 'waiting', turn: -1, result: [{ seat: 1, name: 'Bob', amount: 96, hand: 'Flush' }] });
+  assert.deepEqual(line(over, seat({ status: 'ready', hand: 'Flush' }), undefined), ['line.won.hand', 'won', 96, 'Flush']);
+  assert.deepEqual(line({ ...over, result: [{ seat: 1, name: 'Bob', amount: 96 }] }, seat({ status: 'ready' }), undefined), ['line.won', 'won', 96, '']);
+  assert.deepEqual(line(over, seat({ seat: 2, status: 'ready', hand: 'Two pair' }), undefined), ['line.hand', '', 0, 'Two pair']);
+  assert.deepEqual(line(over, seat({ seat: 2, status: 'busted', stack: 0, hand: 'Two pair' }), undefined), ['status.busted', 'quiet', 0, '']);
+  assert.deepEqual(line(over, seat({ seat: 2, status: 'ready', stack: 25 }), undefined), ['line.blinds', 'quiet', 13, '']);
+});
+
+test('every line a plate can show has its words in both languages', () => {
+  const statuses = ['active', 'allin', 'folded', 'sitting_out', 'ready', 'idle', 'disconnected', 'busted', 'left'];
+  const moves = [undefined, 'small_blind', 'big_blind', 'fold', 'check', 'call', 'bet', 'raise'];
+  for (const status of statuses) for (const move of moves) for (const bet of [0, 7]) for (const stage of ['waiting', 'turn']) for (const turn of [0, 1])
+    for (const hand of ['', 'Flush']) for (const result of [undefined, [{ seat: 0, amount: 5 }], [{ seat: 0, amount: 5, hand: 'Flush' }]]) for (const reconnect_in of [undefined, 9]) {
+      const { key } = seatLine({ stage, turn, you: 0, blinds: [1, 2], result }, { seat: 0, name: 'Ann', stack: 9, bet, status, hand, reconnect_in }, move);
+      for (const lang of ['en', 'zh']) assert.ok(translate(lang, key, { n: 5, hand: 'x' }) !== key && !/\{/.test(translate(lang, key, { n: 5, hand: 'x' })), `${lang} ${key}`);
+    }
+  assert.ok(isOut({ status: 'folded' }) && isOut({ status: 'busted' }) && !isOut({ status: 'active' }) && !isOut({ status: 'allin' }) && !isOut({ status: 'ready' }));
+});
+
+test('a stack in big blinds is a whole number, or has one decimal when short', () => {
+  assert.equal(bigBlinds(200, 2), 100);
+  assert.equal(bigBlinds(1985, 10), 199);
+  assert.equal(bigBlinds(9, 2), 4.5);
+  assert.equal(bigBlinds(0, 2), 0);
+  assert.equal(bigBlinds(5, 0), 5);
 });
 
 test('raise sizes follow the pot and stay inside what the server allows', () => {
