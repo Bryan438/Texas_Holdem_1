@@ -111,6 +111,7 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   hand makes so far.
 - On your turn: fold, check or call, or raise with the slider, the number box or the
   min / ½ pot / pot / all-in buttons. Keys: `F` fold, `C` check or call, `R` raise.
+  All of it stays in its place while the others act, dimmed, so that the table never jumps.
 - "Review last hand" shows the finished hand street by street.
 - **The host** is the first person to sit down (a star beside their name). Only the host
   deals, adds bots, and sends someone away: × on a bot's plate at once, ••• on a person's

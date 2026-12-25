@@ -44,6 +44,9 @@ const S = {
   wasOver: false,
   raiseTo: null,
   decision: '',
+  face: '',                    // which buttons are under the table, and since when (ms)
+  facedAt: 0,
+  answered: null,              // the state we last answered with one of them
   turnEndsAt: 0,
   nextHandAt: 0,
   voteEndsAt: 0,
@@ -322,6 +325,7 @@ function onMessage(m) {
       renderScreen();
     }
     else {
+      S.answered = null;         // refused: it may be pressed again
       notice(errorText(S.lang, m));
     }
   }
@@ -641,9 +645,24 @@ function lineEl(st, seat, move) {
             words, style === 'turn' && S.turnEndsAt ? [' ', el('span', { class: 'timer' })] : null);
 }
 
+// Two winners, or a long name: the result takes more lines than the pot did.
+// They hang down towards your cards, so that the board stays where it is. Only
+// a table too low for that lets the board make way.
+function hangResult() {
+  const result = document.querySelector('#center .result'), hand = document.querySelector('.seat.me .cards');
+  if (!result || !hand) return;
+  result.style.marginBottom = '';
+  const box = result.getBoundingClientRect(), room = hand.getBoundingClientRect().top - 4 - box.bottom;
+  const more = box.height - parseFloat(getComputedStyle(result).minHeight);
+  if (more < 1) return;
+  // The middle of the table is centred: what is not counted here moves it down by half.
+  result.style.marginBottom = -Math.max(-14, Math.min(more, 2 * room)) + 'px';
+}
+
 // Many players at a small table: every plate shrinks, just enough that no two
 // touch; and those at the sides make way for the cards in the middle.
 function fitPlates() {
+  hangResult();
   const ring = $('seats'), seats = [...ring.querySelectorAll('.seat')], least = 0.65;
   for (const seat of seats) seat.style.marginLeft = '';
   ring.style.setProperty('--fit', 1);
@@ -856,52 +875,84 @@ function renderVote(st) {
 
 function renderCenter(st) {
   const live = st.stage !== 'waiting';
+  const results = (!live && st.result) || [];
   const nodes = [st.game_over ? el('div', { class: 'over' }, t('over.title'))
                               : el('div', { class: 'stage' }, t('stage.' + st.stage))];
-  if (live || st.board.length > 0) {
-    const slots = [0, 1, 2, 3, 4].map((i) => cardEl(st.board[i] || 'slot'));
-    nodes.push(el('div', { class: 'board' }, slots));
-  }
-  if (live) {
-    nodes.push(el('div', { class: 'pot' }, el('span', {}, t('pot')), el('b', {}, formatChips(st.pot))));
-  }
-  else if (st.result && st.result.length > 0) {
-    nodes.push(el('div', { class: 'result' }, st.result.map((r) => el('div', {},
-      t(r.hand ? 'result.win.hand' : 'result.win', { name: r.name, n: formatChips(r.amount), hand: handName(S.lang, r.hand) })))));
-  }
+  // The places for the five cards are always there, and the result has the
+  // pot's, so that nothing moves when a hand begins or ends.
+  nodes.push(el('div', { class: 'board' }, [0, 1, 2, 3, 4].map((i) => cardEl(st.board[i] || 'slot'))));
+  // Several winners on a phone: a short line each, their plates say with what.
+  const short = compact.matches && results.length > 1;
+  nodes.push(live
+    ? el('div', { class: 'pot' }, el('span', {}, t('pot')), el('b', {}, formatChips(st.pot)))
+    : el('div', { class: 'result' }, results.map((r) => el('div', {},
+        t(r.hand && !short ? 'result.win.hand' : 'result.win',
+          { name: r.name, n: formatChips(r.amount), hand: handName(S.lang, r.hand) })))));
   fill($('center'), nodes);
 }
 
+// The box under the table. It is always the same size, so that nothing jumps
+// from one turn to the next: what you decide with stays in its place, dimmed
+// while the others act. When there is something else to say or press, that
+// takes its place, and its room.
 function renderActions(st) {
+  const instead = otherActions(st);
+  const decision = decisionEl(instead ? { ...st, actions: null } : st);
+  decision.classList.toggle('room', Boolean(instead));
+  fill($('actions'), decision, instead ? el('div', { class: 'now' }, instead) : null);
+  // Other buttons in the same place: see the listener on #actions.
+  const face = instead ? $('actions').lastChild.textContent : decisionKey(st);
+  if (face !== S.face) S.facedAt = Date.now();
+  S.face = face;
+}
+
+// What a button under the table sends: once, however often it is pressed before
+// the server has answered. A second "Check" would count for the next card.
+function sendOnce(message) {
+  if (S.answered === S.state) return;
+  S.answered = S.state;
+  send(message);
+}
+
+// Whose turn it is and what it costs to stay in.
+function turnLine(st, words) {
   const me = st.seats[st.you];
-  // What it costs to stay in, next to whose turn it is.
   const owed = toCall(st);
-  const turnLine = (words, style = '') => el('div', { class: 'status-line' + style },
+  return el('div', { class: 'status-line' + (st.actions ? ' yours' : '') },
     el('span', { class: 'words' }, words),
     owed > 0 ? el('span', { class: 'to-call' }, t('turn.call') + ' ', el('b', {}, formatChips(owed))) : null,
     // What your cards make with the board; and the keys, while they do something.
-    st.your_hand && me && me.cards ? el('span', { class: 'made' }, t('your.hand', { hand: handName(S.lang, st.your_hand) })) : null,
+    st.your_hand && me && me.cards
+      ? el('span', { class: 'made' }, el('span', { class: 'label' }, t('your.hand', { hand: '' })), handName(S.lang, st.your_hand)) : null,
     st.actions ? el('span', { class: 'keys' }, t('keys.hint')) : null);
-  const box = $('actions');
+}
 
+// Whose turn it is, for everyone but them.
+function turnWords(st) {
+  const who = st.seats[st.turn];
+  return st.actions ? t('turn.yours') : who ? t('turn.other', { name: who.name }) : t('turn.none');
+}
+
+// What there is to say and press for someone who has no part in a hand.
+// Null for a player in the hand that is going on.
+function otherActions(st) {
+  const me = st.seats[st.you];
   if (st.game_over) {
-    fill(box, el('div', { class: 'status-line' }, t('over.line')), el('div', { class: 'buttons' },
-      el('button', { class: 'primary', type: 'button', onclick: () => send({ type: 'new_game' }) }, t('manage.new')),
-      el('button', { type: 'button', onclick: showStandings }, t('over.show'))));
-    return;
+    return [el('div', { class: 'status-line' }, t('over.line')), el('div', { class: 'buttons' },
+      el('button', { class: 'primary', type: 'button', onclick: () => sendOnce({ type: 'new_game' }) }, t('manage.new')),
+      el('button', { type: 'button', onclick: showStandings }, t('over.show')))];
   }
 
   // Ran out of time twice: not dealt in until they say they are here.
   if (me && me.idle) {
-    fill(box, el('div', { class: 'status-line' }, t('idle.line')), el('div', { class: 'buttons' },
-      el('button', { class: 'primary', type: 'button', onclick: () => send({ type: 'back' }) }, t('idle.back'))));
-    return;
+    return [el('div', { class: 'status-line' }, t('idle.line')), el('div', { class: 'buttons' },
+      el('button', { class: 'primary', type: 'button', onclick: () => sendOnce({ type: 'back' }) }, t('idle.back')))];
   }
 
   // Out of chips: buy in again (it counts against you in the results).
   const busted = me && me.stack === 0 && !(st.stage !== 'waiting' && ['active', 'allin'].includes(me.status));
   const rebuy = busted
-    ? el('button', { class: 'primary', type: 'button', onclick: () => send({ type: 'rebuy' }) },
+    ? el('button', { class: 'primary', type: 'button', onclick: () => sendOnce({ type: 'rebuy' }) },
          t('rebuy', { n: formatChips(st.starting_chips || 0) }))
     : null;
 
@@ -918,86 +969,79 @@ function renderActions(st) {
                : ready < 2 ? el('div', { class: 'status-line' }, t('start.need'))
                : !leads && host ? el('div', { class: 'status-line' }, t('start.host', { name: host.name }))
                : null;
-    fill(box, line, el('div', { class: 'buttons' },
+    return [line, el('div', { class: 'buttons' },
       rebuy,
-      leads ? el('button', { class: rebuy ? '' : 'primary', type: 'button', disabled: ready < 2, onclick: () => send({ type: 'start' }) },
+      leads ? el('button', { class: rebuy ? '' : 'primary', type: 'button', disabled: ready < 2, onclick: () => sendOnce({ type: 'start' }) },
                  t(st.hand > 0 ? 'start.next' : 'start')) : null,
       // Alone at the table, adding a bot is the next step: that button leads then.
-      leads ? el('button', { class: ready < 2 && !rebuy ? 'primary' : '', type: 'button', onclick: showAddBots }, t('bots.add')) : null));
-    return;
+      leads ? el('button', { class: ready < 2 && !rebuy ? 'primary' : '', type: 'button', onclick: showAddBots }, t('bots.add')) : null)];
   }
 
-  if (!st.actions) {
-    const who = st.seats[st.turn];
-    const words = me && me.status === 'sitting_out' ? t('turn.watching')
-                : who ? t('turn.other', { name: who.name }) : t('turn.none');
-    fill(box, turnLine(words), rebuy ? el('div', { class: 'buttons' }, rebuy) : null);
-    return;
+  // A hand is going on, but without them.
+  if (!me || !['active', 'allin', 'folded'].includes(me.status)) {
+    return [turnLine(st, me && me.status === 'sitting_out' ? t('turn.watching') : turnWords(st)),
+            rebuy ? el('div', { class: 'buttons' }, rebuy) : null];
   }
+  return null;
+}
 
-  // The viewer's turn.
-  const a = st.actions;
-  const sizes = raiseSizes(st);
-  const act = (action, amount) => send(amount == null ? { type: 'action', action } : { type: 'action', action, amount });
-  const buttons = [];
-  if (!a.check) {
-    buttons.push(el('button', { class: 'fold', type: 'button', 'data-key': 'f', onclick: () => act('fold') }, t('action.fold')));
-  }
-  buttons.push(a.check
-    ? el('button', { type: 'button', 'data-key': 'c', onclick: () => act('check') }, t('action.check'))
-    : el('button', { type: 'button', 'data-key': 'c', onclick: () => act('call') },
-         t(a.call >= me.stack ? 'action.call.allin' : 'action.call', { n: formatChips(a.call) })));
+// Fold, check or call, raise, and how much: always all of it, each in its own
+// place. What cannot be used now is dimmed.
+function decisionEl(st) {
+  const me = st.seats[st.you];
+  const a = st.actions;                 // only on your turn
+  const sizes = raiseSizes(st);         // only when you may raise
+  const opening = st.current_bet === 0;
+  const act = (action, amount) => sendOnce(amount == null ? { type: 'action', action } : { type: 'action', action, amount });
 
-  let raiseRow = null;
+  // Nobody gives up a hand by mistake that they can stay in for nothing.
+  const fold = el('button', { class: 'fold', type: 'button', 'data-key': 'f', disabled: !a || a.check,
+                              onclick: () => act('fold') }, t('action.fold'));
+  const allIn = Boolean(a) && !a.check && a.call >= me.stack;     // long words, and no raise to press: its room too
+  const stay = el('button', { class: allIn ? 'wide' : null, type: 'button', 'data-key': 'c', disabled: !a,
+                              onclick: () => act(a.check ? 'check' : 'call') },
+    !a ? t(toCall(st) > 0 ? 'action.call.plain' : 'action.check')
+    : a.check ? t('action.check')
+    : t(allIn ? 'action.call.allin' : 'action.call', { n: formatChips(a.call) }));
+  const raise = el('button', { class: 'primary', type: 'button', disabled: !sizes,
+                               onclick: () => act('raise', S.raiseTo) }, t(opening ? 'bet.label' : 'action.raise.plain'));
+
+  const { min, max, half, pot } = sizes || { min: 0, max: 0, half: 0, pot: 0 };
+  const label = t(opening ? 'bet.label' : 'raise.label');
+  const slider = el('input', { type: 'range', min, max, step: 1, value: min, disabled: !sizes, 'aria-label': label });
+  const number = el('input', { type: 'number', min, max, step: 1, disabled: !sizes, 'data-key': 'r', 'aria-label': label });
+  const presets = [['preset.min', min], ['preset.half', half], ['preset.pot', pot], ['preset.max', max]].map(([key, size]) =>
+    ({ size, button: el('button', { class: 'small', type: 'button', disabled: !sizes, onclick: () => set(size, null) }, t(key)) }));
+
+  const set = (value, from) => {
+    S.raiseTo = clampRaise(value, sizes);
+    if (from !== slider) slider.value = S.raiseTo;
+    if (from !== number) number.value = S.raiseTo;
+    raise.textContent = t(S.raiseTo >= max ? 'action.allin' : opening ? 'action.bet' : 'action.raise', { n: formatChips(S.raiseTo) });
+    const share = max > min ? (S.raiseTo - min) / (max - min) : 1;
+    slider.style.setProperty('--filled', (share * 100).toFixed(1) + '%');
+    const chosen = presets.find((p) => p.size === S.raiseTo);
+    for (const p of presets) p.button.classList.toggle('on', p === chosen);
+  };
   if (sizes) {
-    S.raiseTo = clampRaise(S.raiseTo, sizes);
-    const raiseWords = () => t(S.raiseTo >= sizes.max ? 'action.allin' : st.current_bet === 0 ? 'action.bet' : 'action.raise',
-                               { n: formatChips(S.raiseTo) });
-    const go = el('button', { class: 'primary', type: 'button', onclick: () => act('raise', S.raiseTo) }, raiseWords());
-    const slider = el('input', { type: 'range', min: sizes.min, max: sizes.max, step: 1, value: S.raiseTo,
-                                 'aria-label': t(st.current_bet === 0 ? 'bet.label' : 'raise.label') });
-    const number = el('input', { type: 'number', min: sizes.min, max: sizes.max, step: 1, value: S.raiseTo,
-                                 'data-key': 'r', 'aria-label': t(st.current_bet === 0 ? 'bet.label' : 'raise.label') });
-    const presets = [];
-    const set = (value, from) => {
-      S.raiseTo = clampRaise(value, sizes);
-      if (from !== slider) slider.value = S.raiseTo;
-      if (from !== number) number.value = S.raiseTo;
-      go.textContent = raiseWords();
-      const share = sizes.max > sizes.min ? (S.raiseTo - sizes.min) / (sizes.max - sizes.min) : 1;
-      slider.style.setProperty('--filled', (share * 100).toFixed(1) + '%');
-      const chosen = presets.find((p) => p.size === S.raiseTo);
-      for (const p of presets) p.button.classList.toggle('on', p === chosen);
-    };
+    set(S.raiseTo, null);
     slider.addEventListener('input', () => set(slider.value, slider));
     // While typing, a half-written number is left alone; it is checked on leaving the box.
     number.addEventListener('input', () => {
       const typed = Number(number.value);
-      if (Number.isInteger(typed) && typed >= sizes.min && typed <= sizes.max) set(typed, number);
+      if (Number.isInteger(typed) && typed >= min && typed <= max) set(typed, number);
     });
     number.addEventListener('change', () => set(number.value, null));
     number.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { set(number.value, null); act('raise', S.raiseTo); }
     });
-    const preset = (key, value) => {
-      const button = el('button', { class: 'small', type: 'button', onclick: () => set(value, null) }, t(key));
-      presets.push({ button, size: clampRaise(value, sizes) });
-      return button;
-    };
-    raiseRow = el('div', { class: 'raise-row' },
-      el('span', { class: 'label' }, t(st.current_bet === 0 ? 'bet.label' : 'raise.label')),
-      number, slider,
-      el('div', { class: 'segmented' },
-        preset('preset.min', sizes.min), preset('preset.half', sizes.half),
-        preset('preset.pot', sizes.pot), preset('preset.max', sizes.max)));
-    set(S.raiseTo, null);
-    buttons.push(go);
   }
 
-  fill(box,
-    turnLine(t('turn.yours'), ' yours'),
-    el('div', { class: 'buttons' }, buttons),
-    raiseRow);
+  return el('div', { class: 'decision' },
+    turnLine(st, turnWords(st)),
+    el('div', { class: 'buttons' }, fold, stay, raise),
+    el('div', { class: 'raise-row' }, el('span', { class: 'label' }, label), number, slider,
+      el('div', { class: 'segmented' }, presets.map((p) => p.button))));
 }
 
 // One line of the log; `only` appends just that event instead of redrawing.
@@ -1457,6 +1501,12 @@ for (const dialog of document.querySelectorAll('dialog')) {
   });
 }
 
+// A second tap on a button that has just made way for another one ("Deal the
+// next hand" for "Fold") was not meant for the new one. Nobody reacts this fast.
+$('actions').addEventListener('click', (e) => {
+  if (Date.now() - S.facedAt < 250) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]') || $('game').hidden) return;
   if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;
@@ -1469,7 +1519,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 new ResizeObserver(() => {
-  // The window, or what your buttons take of a phone's screen, has changed.
+  // The window, or what a vote takes of a phone's screen, has changed.
   // If the table has another shape now, the seats are placed again.
   const ring = $('seats');
   const shape = compact.matches && ring.clientWidth > 0 ? ring.clientHeight / ring.clientWidth : null;

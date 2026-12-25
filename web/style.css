@@ -348,7 +348,7 @@ select {
          color: var(--print-ink); text-transform: uppercase; }
 .board { display: flex; gap: 0.13em; justify-content: center; font-size: var(--card-size); }
 /* A low table has no room to spare, and the board tells the street too. */
-@container (max-height: 400px) { .stage:has(+ .board) { display: none; } }
+@container (max-height: 400px) { .stage { display: none; } }
 /* The pot, in the plates' style: what it is, and how much */
 .pot {
   display: flex;
@@ -362,7 +362,7 @@ select {
 }
 .pot span { padding: 0 10px; background: var(--tv-name); color: var(--tv-name-ink); text-transform: uppercase; }
 .pot b { min-width: 62px; padding: 0 12px; background: var(--tv-line); color: var(--tv-ink); font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.result { font-weight: 600; color: var(--chip-ink); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5); }
+.result { min-height: 26px; font-weight: 600; color: var(--chip-ink); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5); }   /* no lower than the pot */
 .result div + div { margin-top: 2px; }
 .center .over { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
 .center .wait { color: rgba(255, 255, 255, 0.8); font-size: 13px; }
@@ -625,22 +625,35 @@ select {
   box-shadow: inset 0 0 0 0.5px var(--material-line), var(--shadow);
   padding: 14px 16px;
 }
-.actions { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+/* Always the same size, so that the table never jumps: what you decide with is
+   there at all times, dimmed while the others act. Whatever takes its place
+   between hands lies in the middle of its room. */
+.actions { flex: 1; display: grid; min-width: 0; }
+.actions > * { grid-area: 1 / 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.actions .now { align-self: center; }
+.actions .room { visibility: hidden; }
+.actions .status-line { --between: 18px; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--between); line-height: 1.5; color: var(--muted); font-size: 15px; }
 /* Whose turn, what your cards make, the keys: one line, and what does not fit is left out */
-.actions .status-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 18px; height: 1.5em; overflow: hidden; line-height: 1.5; color: var(--muted); font-size: 15px; }
+.decision .status-line { height: 26px; line-height: 26px; overflow: hidden; }
 .status-line .made { color: var(--muted); font-size: 14px; font-weight: 400; letter-spacing: 0; }
 .status-line .keys { margin-left: auto; color: var(--faint); font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .actions .status-line.yours { color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
 /* What it costs to stay in the hand, after whose turn it is */
 .to-call { white-space: nowrap; }
 .to-call::before { content: " · "; white-space: pre; }
-.status-line .words + .to-call { margin-left: -18px; }     /* the dot is between them, not the gap */
+.status-line .words + .to-call { margin-left: calc(-1 * var(--between)); }     /* the dot is between them, not the gap */
 .to-call b { font-family: var(--rounded); font-variant-numeric: tabular-nums; font-weight: 700; color: var(--orange); }
 .buttons { display: flex; gap: 10px; flex-wrap: wrap; }
 .buttons button { flex: 1 1 110px; padding: 13px 16px; font-size: 17px; border-radius: 14px; }
+/* Fold, call, raise: columns of a set width, whatever is written on them */
+.decision .buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.decision .wide { grid-column: span 2; }                     /* "Call 198 (all-in)": also where "Raise" would be */
+.decision .wide + .primary { display: none; }
+.decision .primary:disabled { background: var(--fill); color: var(--text); }
+.decision input:disabled, .raise-row:has(input:disabled) .label { opacity: 0.38; }
 
 .raise-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.raise-row .label { color: var(--muted); font-size: 13px; }
+.raise-row .label { min-width: 4.2em; color: var(--muted); font-size: 13px; }
 .raise-row input[type="number"] {
   width: 88px;
   padding: 7px 10px;
@@ -1001,7 +1014,7 @@ select {
    buttons. The hand log and the chat slide up from the bottom when asked for. */
 @media (max-width: 860px), (max-height: 500px) {
   body.seated { height: 100vh; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
-  button { touch-action: manipulation; }          /* no wait for a double tap */
+  body.seated, button { touch-action: manipulation; }   /* two quick taps are not a zoom */
   input, select, .chat-form input { font-size: 16px; }   /* any smaller and iOS zooms in */
 
   /* The bar: one row. The table's name over the hand and the blinds, the
@@ -1023,13 +1036,16 @@ select {
 
   /* The table takes what is left above your buttons. */
   .game { display: flex; flex-direction: column; }
-  .play { flex: 1; min-height: 0; padding: 6px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); gap: 8px; }
-  .table { flex: 1 1 0; min-height: 0; aspect-ratio: auto; max-height: none; }
+  .play { flex: 1; min-height: 0; padding: 6px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+          display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); gap: 0; }
+  .vote { grid-row: 1; margin-bottom: 8px; }
+  .table { grid-row: 2; min-height: 0; aspect-ratio: auto; max-height: none; }
   .table { --plate: clamp(10.5px, 3.2cqw, 13px); }
   .ring { inset: calc(var(--plate) * 3.6) calc(var(--plate) * 3.3) calc(var(--plate) * 4.6); }
   .felt { inset: calc(var(--plate) * 3.3) calc(var(--plate) * 3.1) calc(var(--plate) * 4.1); }
   .felt::after { inset: 14px; }
   .center { gap: 8px; }
+  .result:has(div + div) { font-size: 14px; line-height: 19px; }   /* several winners: closer together */
   .table { --card-size: clamp(26px, 9.2cqw, 40px); }
   .board { gap: 3px; }
 
@@ -1056,16 +1072,22 @@ select {
   .say { max-width: 130px; font-size: 13px; }
 
   /* Your buttons: one row to act, the bet size under it. */
-  .dock { flex: none; padding: 10px; border-radius: 18px; }
-  .actions { gap: 8px; }
-  .actions .status-line { height: auto; justify-content: center; text-align: center; font-size: 14px; line-height: 1.35; }
-  /* Your seat glows and counts down, so only what there is to call is said. */
+  .dock { grid-area: 3 / 1; margin-top: 8px; padding: 10px; border-radius: 18px; }
+  .actions > * { gap: 8px; }
+  .actions .status-line { --between: 10px; justify-content: center; text-align: center; font-size: 14px; line-height: 1.35; }
+  .decision .status-line { flex-wrap: nowrap; height: 20px; line-height: 20px; }
   .actions .status-line.yours { font-size: 15px; font-weight: 600; }
-  .yours .words, .yours .to-call::before { display: none; }
-  .yours:not(:has(.to-call, .made)) { display: none; }
-  .buttons { flex-wrap: nowrap; gap: 8px; }
-  .buttons button { flex: 1 1 0; min-width: 0; padding: 11px 6px; font-size: 16px; border-radius: 12px;
+  .decision .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* a long name gives way */
+  .decision .made { flex: none; padding: 0 7px; border-radius: 6px; background: var(--fill); color: var(--text); font-size: 13px; }
+  .decision .made .label { display: none; }
+  .buttons { gap: 8px; }
+  .buttons button { min-width: 0; padding: 11px 6px; font-size: 16px; border-radius: 12px;
                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .now .buttons button { flex: 1 1 40%; min-width: min-content; }
+  .now .primary:nth-last-child(n+3) { flex-basis: 100%; }   /* of three, the first has a row of its own */
+  /* The amounts are what has to be read: "Fold" gives them room */
+  .decision .buttons { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr) minmax(0, 6fr); }
+  .decision .buttons button { font-size: min(16px, 4vw); }
   .raise-row { gap: 6px 10px; flex-wrap: wrap; }
   .raise-row .label { display: none; }
   .raise-row input[type="number"] { width: 76px; padding: 5px 6px; }
@@ -1073,8 +1095,10 @@ select {
   .segmented { flex: 1 1 100%; }
   .segmented button { flex: 1; padding: 5px 0; }
   .status-line .keys { display: none; }
+  /* Lies over the gap between the table and your buttons, so that neither moves */
+  .notice { grid-area: 3 / 1; place-self: start center; z-index: 1; transform: translateY(calc(9px - 50%)); pointer-events: none;
+            padding: 3px 12px; border-radius: 12px; background: var(--segment); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); font-size: 12px; }
   .notice:empty { display: none; }
-  .vote { flex-wrap: wrap; }
 
   /* The hand log and the chat: a sheet from the bottom, over the table. */
   .side {
@@ -1100,14 +1124,19 @@ select {
 
 /* A phone on its side: the table on the left, your buttons on the right. */
 @media (max-height: 500px) and (orientation: landscape) {
-  .play { display: grid; grid-template-columns: minmax(0, 1fr) 250px; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px 10px; }
+  .play { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 250px; gap: 0 10px; }
   .vote { grid-column: 1 / -1; }
-  .table { grid-column: 1; grid-row: 2 / 4; }
-  .dock { grid-column: 2; grid-row: 2; align-self: end; }
-  .notice { grid-column: 2; grid-row: 3; }
-  .buttons { flex-wrap: wrap; }
-  .buttons button.primary { flex-basis: 100%; }   /* the column is narrow: raise gets its own row */
-  .buttons:not(:has(.primary)) button { flex-basis: auto; }   /* "Call 198 (all-in)" needs more room than "Fold" */
+  .table { grid-column: 1; }
+  .dock { grid-area: 2 / 2; align-self: end; }
+  .notice { grid-area: 2 / 2; transform: none; }
+  /* The column is narrow: the first thing to do gets its own row */
+  .now .buttons button.primary { flex-basis: 100%; }
+  .decision .buttons { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .decision .buttons button { font-size: 16px; }
+  .decision .primary, .decision .wide + .primary { display: block; grid-column: 1 / -1; }
+  .decision .buttons:has(.wide) { grid-template-columns: minmax(0, 4fr) minmax(0, 9fr); }
+  .decision .buttons .wide { grid-column: auto; font-size: 14px; }
+  .decision .status-line { flex-wrap: wrap; align-content: center; height: 40px; }   /* there is room for two lines */
   .table { --plate: clamp(10px, 2.1cqw, 12px); }
   .ring { inset: calc(var(--plate) * 2.7) calc(var(--plate) * 4.7) calc(var(--plate) * 3.6); }
   .felt { inset: calc(var(--plate) * 2.4) calc(var(--plate) * 4) calc(var(--plate) * 3.2); }
