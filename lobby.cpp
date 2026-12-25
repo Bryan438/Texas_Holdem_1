@@ -454,6 +454,12 @@ std::string lobby::roster() const{
   return text;
 }
 
+bool lobby::unused() const{
+  return std::all_of(tables.begin(), tables.end(), [](const auto& t){
+    return t.second.permanent && t.second.game->untouched();
+  });
+}
+
 bool lobby::kick(const std::string& name, int table_id, std::string& error){
   std::vector<int> found;
   for(const auto& [id, e] : tables){

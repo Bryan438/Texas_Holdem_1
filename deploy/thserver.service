@@ -16,7 +16,8 @@ ExecStart=/opt/thserver/thserver --web /opt/thserver/web \
     --history /var/lib/thserver/hands.jsonl \
     --console-fifo /run/thserver/console
 StandardInput=null
-Restart=on-failure
+# Whenever it ends: after a crash, and after `thctl stop-when-empty`.
+Restart=always
 RestartSec=2
 RuntimeDirectory=thserver
 RuntimeDirectoryMode=0750
