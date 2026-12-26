@@ -185,6 +185,17 @@ bool table::fold_absent(int s){
   return false;
 }
 
+// The portrait asked for in a join, if it says anything about one. The table
+// only passes the number on (the page draws it), so a wrong one is no reason
+// to turn somebody away: it counts as none.
+static void read_face(player& p, const json& msg){
+  if(!msg.contains("face")){
+    return;    // a client that knows nothing of portraits: what was chosen stays
+  }
+  int64_t face = msg["face"].is_number_integer() ? msg["face"].get<int64_t>() : 0;
+  p.face = face >= 1 && face <= 99 ? (int)face : 0;
+}
+
 void table::handle_join(int client, const json& msg){
   if(seat_of(client) >= 0){
     send_error(client, "you are already seated", "already_seated");
@@ -227,6 +238,7 @@ void table::handle_join(int client, const json& msg){
       seats[i]->away_until = 0;   // back in time: the hand goes on with their cards
       seats[i]->timeouts = 0;
       seats[i]->idle = false;
+      read_face(*seats[i], msg);
       if(old >= 0){
         send(old, {{"type", "left"}, {"reason", "replaced"}});
       }
@@ -264,6 +276,8 @@ void table::handle_join(int client, const json& msg){
     p.buy_in = back.buy_in;
     p.bot = back.bot;
     p.token = back.token;
+    p.face = back.face;
+    read_face(p, msg);
     welcome(client, s, name, p.token);
     event(name + " is back with " + std::to_string(p.stack) + " chips" +
           (current_stage == WAITING ? "" : " (plays from the next hand)"),
@@ -285,6 +299,7 @@ void table::handle_join(int client, const json& msg){
   p.buy_in = config.starting_stack;
   p.bot = msg.contains("bot") && msg["bot"].is_boolean() && msg["bot"].get<bool>();
   p.token = make_token();
+  read_face(p, msg);
   welcome(client, s, name, p.token);
   event(name + " joined" + (current_stage == WAITING ? "" : " (plays from the next hand)"),
         {{"kind", "joined"}, {"name", name}, {"next_hand", current_stage != WAITING}});
@@ -326,7 +341,7 @@ int table::take_seat(){
     for(size_t i = 0; i < seats.size(); i++){
       if(!seats[i]->connected){
         const player& gone = *seats[i];
-        departed.push_back({gone.name, gone.token, gone.stack, gone.buy_in, gone.bot});
+        departed.push_back({gone.name, gone.token, gone.stack, gone.buy_in, gone.bot, gone.face});
         seats[i].reset(new player());
         return i;
       }
@@ -811,9 +826,16 @@ void table::handle_chat(int client, const json& msg){
   }
   times.push_back(now);
 
-  json line = {{"type", "chat"}, {"name", p.name}, {"text", text}};
+  // The table's own clock only counts from some start: what a reader wants is
+  // the time of day, so this one comes from the wall clock.
+  int64_t said_at = std::chrono::duration_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  json line = {{"type", "chat"}, {"name", p.name}, {"text", text}, {"at", said_at}};
   if(!phrase.empty()){
     line["phrase"] = phrase;
+  }
+  if(p.face > 0){
+    line["face"] = p.face;
   }
   chat_log.push_back(line);
   if((int)chat_log.size() > CHAT_KEEP){
@@ -900,7 +922,7 @@ void table::handle_rebuy(int client){
 void table::erase_seat(int s){
   const player& p = *seats[s];
   if(!p.house){
-    departed.push_back({p.name, p.token, p.stack, p.buy_in, p.bot});
+    departed.push_back({p.name, p.token, p.stack, p.buy_in, p.bot, p.face});
   }
   seats.erase(seats.begin() + s);
   if(dealer >= s){
@@ -1759,6 +1781,9 @@ json table::state_for(int viewer) const{
     }
     if(p.rebuys > 0){
       s["rebuys"] = p.rebuys;
+    }
+    if(p.face > 0){
+      s["face"] = p.face;
     }
     if(muted.count(p.name)){
       s["muted"] = true;

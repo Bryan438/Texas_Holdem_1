@@ -99,24 +99,33 @@ the server itself: there is nothing else to start. (Bots in another terminal,
 - You sit at one table at a time. **Leave** brings you back to the lobby; your chips at that
   table are kept for you as usual. A reload sits you down at the same table again.
 
-- The page shows the table from your seat: the board, the pot, your cards and best hand,
-  and a hand log. Each player is a plate like those of a televised tournament: their chips,
-  their cards standing on their name, small tabs for the dealer and the blinds, and a line
-  with what they just did ("Raise to 40", "Call 14"), the clock on their turn, or what
-  they won and with which hand. A coloured name is in the hand and a grey one is out of it;
-  a yellow frame is to act, a red line is all-in, gold is the winner. There is no winning
-  chance beside the cards, as there is on television: the page does not know the other
-  players' cards before they are shown.
+- The page shows the table from your seat: a black table on light grey, with the board, the pot
+  and your cards, above it a bar with the table's number and the blinds, below it your buttons,
+  and at the side the chat and the hand log (on a phone they slide up from the bottom). Each
+  player is a white plate on the table's edge with their portrait, name and chips. Their cards
+  lie in front of it, and beyond the cards the chips they bet. One tab on the plate says who
+  deals; the other what the player just did ("Bet", "Call"), the clock on their turn, or what
+  they won and with which hand. A black frame is to act or the winner, a red tab is all-in, and
+  who is out of the hand is grey. There is no winning chance beside the cards, as there is on
+  television: the page does not know the other players' cards before they are shown.
+- **Portraits**: press yours, beside your name in the lobby, to choose one of 24. Your browser
+  remembers it, and the others see it at the table and in the chat. Until you choose, your name
+  decides which face you get; bots are robots. The page draws them all itself
+  (`web/avatar.js`): only the number of the one chosen goes to the server.
+- The table's number in the bar (`#01`) opens what else there is to know about it: its name, the
+  hand's number, the starting chips, the host, and the way back to the other tables.
 - **All-in**: once nobody can bet any more, the hands are turned up and the rest of the board
   is dealt a street at a time, two seconds apart (`--runout`), each plate saying what its
   hand makes so far.
-- On your turn: fold, check or call, or raise with the slider, the number box or the
-  min / ½ pot / pot / all-in buttons. Keys: `F` fold, `C` check or call, `R` raise.
-  All of it stays in its place while the others act, dimmed, so that the table never jumps.
-- "Review last hand" shows the finished hand street by street.
-- **The host** is the first person to sit down (a star beside their name). Only the host
+- On your turn: fold, check or call, or raise with the slider, the amount box (its arrows go a
+  big blind at a time) or the ½ pot / pot / max buttons. Keys: `F` fold, `C` check or call,
+  `R` raise. To fold when you could check for nothing, you are asked once more. All of it stays
+  in its place while the others act, dimmed, so that the table never jumps.
+- "Review last hand", under the log, shows the finished hand street by street.
+- **The host** is the first person to sit down (a star on their portrait). Only the host
   deals, adds bots, and sends someone away: × on a bot's plate at once, ••• on a person's
-  after a question (a person in a hand folds). When the host leaves, sits out, or is away longer
+  after a question (a person in a hand folds). With a mouse the two marks come out when you
+  point at a plate. When the host leaves, sits out, or is away longer
   than the grace period, the next person in seat order takes over. A host who does nothing
   for a minute between hands holds nobody up either: whoever deals then is the new host.
   With only bots at the table, anyone may deal.
@@ -125,7 +134,7 @@ the server itself: there is nothing else to start. (Bots in another terminal,
 - **Add bots** (the host): pick a style (rl, equity, rules, calling, random) and how many.
   They join like anyone else, from the next hand if one is running, and wait a second
   before each move (`--bot-delay`).
-- English and Chinese; the button in the top right switches, and the choice is remembered.
+- English and Chinese; the globe in the bar switches, and the choice is remembered.
 - Reloading the page or losing the connection takes your seat back by itself (the page keeps the
   token), and the hand log comes back with it. If that happens during a hand, your cards stay in
   play; only once it is your turn do the others wait for you, for 30 seconds (`--grace`), before
@@ -136,8 +145,9 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   seconds: the page notices that the server has gone quiet, and the new connection takes the
   seat over from the old one. (So does a second window with the same name; the first one goes
   back to the lobby.)
-- **End game** stops dealing and shows who is up and who is down; **Restart** puts everyone
-  back on the starting chips. Either cancels the hand in progress and gives its bets back.
+- **End game** (under the gear in the bar, like the next two) stops dealing and shows who is up
+  and who is down; **Restart** puts everyone back on the starting chips. Either cancels the hand
+  in progress and gives its bets back.
   When everyone else at the table is a bot it happens at once. With other people at the
   table it is a vote: a bar shows who asked and who still has to answer, and it happens
   once every connected person agrees within 60 seconds. One "no", or the time running out,
@@ -193,6 +203,8 @@ At a table (client -> server)
 {"type":"join","name":"Bryan","token":"..."}   // take your seat back after a disconnect,
                                                // or from a connection that is dead but not noticed yet
 {"type":"join","name":"Robo","bot":true}       // a program, not a person (thbot says so)
+{"type":"join","name":"Bryan","face":3}        // with a portrait, by its number on the web page (1 to 99;
+                                               // 0, or a number that makes no sense, is none)
 {"type":"start"}
 {"type":"action","action":"fold"}          // also "check", "call"
 {"type":"action","action":"raise","amount":20}   // raise TO 20 this round
@@ -226,9 +238,9 @@ Server -> client
   seat, -1 for none; only the host may `start`, add or remove bots and `kick`), `host_idle` (the
   host has not done anything for a minute between hands: whoever does one of those is the host
   then), a seat's `idle` (sitting out after two timeouts in a row; its `status` is `idle` too
-  unless its cards are still in play), `starting_chips`, a seat's `rebuys`, and after `end_game`
-  `game_over` with `standings` (chips and net per player, best first; people who left during the
-  game are in it with `left: true`)
+  unless its cards are still in play), `starting_chips`, a seat's `rebuys` and `face` (the
+  portrait its player chose, if any), and after `end_game` `game_over` with `standings` (chips
+  and net per player, best first; people who left during the game are in it with `left: true`)
 - `event` - a line for the game log: `text` is ready to print ("Bob raises to 20",
   "Flop: Q♥ 8♥ 4♠"); `kind` and fields such as `name`, `amount`, `allin`, `cards`, `hand`
   say the same for clients that word it themselves (the web client, in two languages)
@@ -239,9 +251,10 @@ Server -> client
 - `left` - you are no longer seated (`reason`: `left`, `kicked`, `closed` with the table, or
   `replaced`: the same name and token joined on another connection, which has the seat now);
   join again to play
-- `chat` - someone at the table said something: `name`, `text`, and `phrase` for a quick
-  phrase (`text` is then its English words). Only people at the same table get it; bots do
-  not chat. A seat the host muted has `muted: true` in `state`
+- `chat` - someone at the table said something: `name`, `text`, `at` (when, in seconds since
+  1970), `phrase` for a quick phrase (`text` is then its English words), and `face`, the
+  portrait they chose, if any. Only people at the same table get it; bots do not chat. A seat
+  the host muted has `muted: true` in `state`
 - `chat_history` - right after `welcome`: the table's last 50 `chat` messages, oldest first
 
 Rules handled by the server: turn order, check/call/raise options, minimum raise, side pots,
@@ -803,10 +816,11 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
 - bots added from the page: names, styles, the move delay, 25 whole hands that add up, seats
   for the next hand, a full table, removal only between hands and only of those bots, the
   button passed on, no play once every person has left
-- the web client (`web/tests`, run by Node): seat and chip positions, what each player's
-  plate says, how far plates shrink and move so that none touches another or the board, raise
-  sizes, the last-hand review, when the screen stays on, every string present in both languages
-  with the same placeholders
+- the web client (`web/tests`, run by Node): where 1 to 12 players sit and their chips lie, what
+  each player's plate says, portraits (the one chosen, or always the same for a name, with
+  nothing of the name in it), raise sizes, the last-hand review, when the screen stays on, every
+  string present in both languages with the same placeholders, and no word, picture or element
+  asked for that is missing
 - full hands driven through `table::on_message` with a fake clock: state reaching every
   player after every action, private hole cards, minimum raises, all-ins, turn timer,
   disconnect and reconnect (with and without the token), the next-hand countdown,

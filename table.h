@@ -67,6 +67,9 @@ struct hand_result_entry{
 //   {"type":"join","name":"Bryan"}
 //   {"type":"join","name":"Bryan","token":"..."}   reconnect to a seat after a disconnect
 //   {"type":"join","name":"Robo","bot":true}       a program, not a person (thbot says so)
+//   {"type":"join","name":"Bryan","face":3}        with a portrait: a number the web page knows
+//     (1 to 99; 0 or none: the page picks one by the name). It comes back as "face"
+//     in the seat of every state and in what they say. Joining again can change it.
 //   {"type":"start"}
 //   {"type":"action","action":"fold|check|call|raise","amount":20}
 //     amount = total bet for this round after the raise ("raise to")
@@ -115,8 +118,9 @@ struct hand_result_entry{
 //   {"type":"error","message":"...","code":"not_your_turn"}
 //   {"type":"hand_summary", ...}  the hand that just ended, as this player may see it
 //   {"type":"left","reason":"left|kicked"}  you are no longer seated (join again to play)
-//   {"type":"chat","name":"Ann","text":"nice hand"}   someone at the table said it;
-//     a quick phrase also has "phrase":"nice_hand" (text is then its English words)
+//   {"type":"chat","name":"Ann","text":"nice hand","at":1798261320}   someone at the
+//     table said it, "at" is when (seconds since 1970); a quick phrase also has
+//     "phrase":"nice_hand" (text is then its English words)
 //   {"type":"chat_history","messages":[...]}  right after "welcome": the table's
 //     last 50 chat messages, oldest first
 class table: public observer{
@@ -209,6 +213,7 @@ class table: public observer{
       std::string name, token;
       int stack, buy_in;
       bool bot;
+      int face;
     };
     std::vector<departed_player> departed;
 

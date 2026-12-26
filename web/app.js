@@ -3,10 +3,11 @@
 // terminal client sends as lines (see the README's Protocol section), and
 // draws whatever the last "state" message says.
 
-import { cardParts, seatPosition, chipPlace, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds, toCall, connectionCheck, lastMoves, seatLine, isOut, plateFit, besideBoard,
-         clearOfBoard, namedAfter, screenStaysOn } from './logic.js';
+import { cardParts, seatPlaces, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
+         boardOn, formatChips, money, signedMoney, tableNumber, formatSeconds, timeOfDay, toCall, connectionCheck, lastMoves,
+         seatLine, isOut, namedAfter, screenStaysOn } from './logic.js';
 import { translate, hasString, handName, eventPieces, errorText } from './i18n.js';
+import { portrait, FACES } from './avatar.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -51,14 +52,14 @@ const S = {
   nextHandAt: 0,
   voteEndsAt: 0,
   noticeTimer: 0,
-  side: remembered(sessionStorage, 'th.side') === 'chat' ? 'chat' : 'log',   // what the side panel shows
+  side: remembered(sessionStorage, 'th.side') === 'log' ? 'log' : 'chat',   // what the side panel shows
   chat: [],                    // what was said at this table, oldest first
-  unread: 0,                   // chat lines come in while the hand log was showing
+  unread: 0,                   // chat lines come in while the log was showing
   bubbles: new Map(),          // name -> { text, until }: what they just said, over their seat
+  myFace: Number(remembered(localStorage, 'th.face')) || 0,   // the portrait chosen (see avatar.js), 0 = the name decides
   drawn: null,                 // the state the table was last drawn from, for motion
   dealing: null,               // { hand, at }: cards of this hand are on their way
   sheet: false,                // on a phone: the log/chat sheet is up
-  shape: null,                 // on a phone: the seats' ring, height over width, when last drawn
   played: 0,                   // when a hand was last going on, or the page last touched (ms)
 };
 
@@ -66,7 +67,7 @@ const t = (key, params) => translate(S.lang, key, params);
 
 // A phone (or a phone on its side): the log and chat are a sheet that slides
 // up when asked for, instead of a column beside the table. Same test as the CSS.
-const compact = window.matchMedia('(max-width: 860px), (max-height: 500px)');
+const compact = window.matchMedia('(max-width: 960px), (max-height: 540px)');
 const chatInSight = () => S.side === 'chat' && (!compact.matches || S.sheet);
 
 // Build an element. Text always goes in as text, never as HTML: names come
@@ -92,26 +93,41 @@ function fill(node, ...children) {
   node.replaceChildren(...children.flat().filter((child) => child != null && child !== false));
 }
 
-// The picture on a player's plate: the name's first letter, in a colour that
-// stays the same for that name. A bot has a robot instead.
-const FACE_COLORS = ['#b8433a', '#b8742a', '#4d8a4a', '#2f8a83', '#35799b', '#3f66b0',
-                     '#6458b3', '#8d4fa8', '#b14673', '#8a6d4b'];
-function faceEl(seat) {
-  if (seat.bot) return el('div', { class: 'face bot', role: 'img', 'aria-label': t('bot.tag'), title: t('bot.tag') });
-  const letter = ([...seat.name.trim()][0] || '?').toUpperCase();
-  let hash = 0;
-  for (const ch of seat.name) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
-  return el('div', { class: 'face', 'aria-hidden': 'true',
-                     style: `--face:${FACE_COLORS[hash % FACE_COLORS.length]}` }, letter);
+// A picture out of the sheet at the top of index.html.
+const SVG = 'http://www.w3.org/2000/svg';
+function pic(id) {
+  const svg = document.createElementNS(SVG, 'svg'), use = document.createElementNS(SVG, 'use');
+  svg.setAttribute('class', id);
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#' + id);
+  svg.append(use);
+  return svg;
+}
+
+// A player's portrait (see avatar.js): of a seat, of whoever wrote a message, or
+// { face } alone. It joins the sheet the first time it is needed: its markup is
+// made of our own numbers and colours, not of the name.
+const faces = new Map();
+function faceEl({ name = '', bot = false, face = 0 }, ...marks) {
+  const key = [bot, face, name].join();
+  if (!faces.has(key)) {
+    const { id, markup } = portrait({ name, bot, face });
+    if (!$(id)) $('pictures').insertAdjacentHTML('beforeend', markup);
+    faces.set(key, id);
+  }
+  return el('span', bot ? { class: 'face', role: 'img', 'aria-label': t('bot.tag'), title: t('bot.tag') } : { class: 'face' },
+            pic(faces.get(key)), ...marks);
 }
 
 // A card: face up, 'back' for face down, or 'slot' for the place of one to come.
-// It is the same card everywhere; where it lies sets its size (see .card).
-function cardEl(code) {
+// It is the same card everywhere; where it lies sets its size (see .card). The
+// ones on the board (`large`) show their suit a second time.
+function cardEl(code, large = false) {
   const parts = cardParts(code);
   if (!parts) return el('div', { class: 'card ' + (code === 'back' ? 'back' : 'slot') });
   return el('div', { class: 'card' + (parts.red ? ' red' : ''), role: 'img', 'aria-label': parts.rank + parts.suit },
-            el('span', { class: 'rank' }, parts.rank), el('span', { class: 'suit ' + code[1] }));
+            el('span', { class: 'rank' }, parts.rank), el('span', { class: 'suit ' + code[1] }),
+            large ? el('span', { class: 'big suit ' + code[1] }) : null);
 }
 
 function inlineCards(codes) {
@@ -194,7 +210,7 @@ function send(message) {
 const tokenKey = (table, name) => `th.token.${location.host}.${table}.${name}`;
 
 function sendJoin() {
-  const message = { type: 'join', name: S.wantName, table: S.wantTable };
+  const message = { type: 'join', name: S.wantName, table: S.wantTable, face: S.myFace };
   const token = remembered(localStorage, tokenKey(S.wantTable, S.wantName));
   if (token) message.token = token;
   if (S.wantPassword) message.password = S.wantPassword;
@@ -233,6 +249,8 @@ function onMessage(m) {
     const decision = decisionKey(m);
     if (decision !== S.decision) {
       S.decision = decision;
+      // "Fold anyway?" was about the turn that is over now.
+      if ($('confirm').open && $('confirm').dataset.decision != null) $('confirm').close();
       const sizes = raiseSizes(m);
       S.raiseTo = sizes ? sizes.min : null;
     }
@@ -333,50 +351,49 @@ function onMessage(m) {
 
 // ---------------------------------------------------------------- drawing
 
+// Said only when it is not as it should be.
 function renderConnection() {
   const conn = $('conn');
-  conn.className = 'conn ' + (S.online ? 'online' : S.wasOnline ? 'offline' : '');
-  conn.textContent = t(S.online ? 'conn.online' : S.wasOnline ? 'conn.offline' : 'conn.connecting');
+  conn.className = 'conn ' + (S.wasOnline ? 'offline' : '');
+  conn.hidden = S.online;
+  conn.textContent = S.online ? '' : t(S.wasOnline ? 'conn.offline' : 'conn.connecting');
+}
+
+function label(id, words) {
+  $(id).setAttribute('aria-label', words);
+  $(id).title = words;
 }
 
 // Everything whose words depend only on the language.
 function renderStatic() {
   document.documentElement.lang = S.lang === 'zh' ? 'zh-CN' : 'en';
   $('title').textContent = t('title');
-  $('lang').textContent = t('lang.switch');
-  $('lang').setAttribute('aria-label', t('lang.switch.label'));
+  label('lang', t('lang.switch') + ' · ' + t('lang.switch.label'));
+  label('more', t('more.label'));
+  label('side-open', t('sheet.open'));
+  label('side-close', t('sheet.close'));
+  label('chat-send', t('chat.send'));
   $('lobby-title').textContent = t('lobby.title');
   $('join-label').textContent = t('join.name');
-  $('create-open').textContent = t('create.open');
+  $('my-face-label').textContent = t('face.change');
+  $('create-open-label').textContent = t('create.open');
   $('join-hint').textContent = t('lobby.hint');
-  $('tab-log').textContent = t('log.title');
-  $('tab-chat-label').textContent = t('side.chat');
-  $('chat-send').setAttribute('aria-label', t('chat.send'));
-  $('chat-send').title = t('chat.send');
-  renderPhrases();
+  $('tab-chat-label').textContent = t('tab.chat');
+  $('tab-log').textContent = t('tab.log');
   $('summary-button').textContent = t('summary.button');
   $('summary-button').hidden = !S.summary;
-  $('end-game').textContent = t('manage.end');
-  $('new-game').textContent = t('manage.new');
-  $('leave').textContent = t('manage.leave');
-  $('close-table').textContent = t('manage.close');
-  $('side-open-label').textContent = t('side.chat');
-  $('more').setAttribute('aria-label', t('more.label'));
-  $('more').title = t('more.label');
-  $('side-close').textContent = t('sheet.done');
+  renderPhrases();
   renderConnection();
 }
 
 function renderScreen() {
   $('join').hidden = S.joined;
   $('game').hidden = !S.joined;
-  // At a table a phone shows one screen that does not scroll.
+  // At a table the page is one screen that does not scroll.
   document.body.classList.toggle('seated', S.joined);
-  $('side-open').hidden = !S.joined;
-  $('more').hidden = !S.joined;
+  for (const id of ['side-open', 'more', 'table-menu', 'blinds']) $(id).hidden = !S.joined || (id !== 'side-open' && !S.state);
   if (!S.joined) {
-    $('manage').hidden = true;
-    $('meta').textContent = '';   // no table: nothing to say about one
+    $('vote').hidden = true;
     document.title = t('title');
   }
   $('join-error').textContent = !S.joinError ? '' : S.joinError.text || errorText(S.lang, S.joinError);
@@ -396,12 +413,11 @@ function renderLobby() {
   }
   else {
     fill($('tables'), tables.map((tb) => el('li', { class: 'table-row' },
-      el('div', { class: 'ticon ' + (tb.main ? 'main' : 'n' + (tb.id % 4)), 'aria-hidden': 'true' },
-         tb.main ? '♠' : ['♣', '♥', '♦', '♠'][tb.id % 4]),
+      el('div', { class: 'number' }, pic('i-table'), tableNumber(tb.id)),
       el('div', { class: 'tinfo' },
         el('div', { class: 'tname' }, tableName(tb.id, tb.name),
            tb.main && tableName(tb.id, tb.name) === tb.name && el('span', { class: 'tag' }, t('table.main')),
-           tb.private && el('span', { class: 'tag' }, t('table.private')),
+           tb.private && el('span', { class: 'tag' }, pic('i-lock'), t('table.private')),
            tb.playing && el('span', { class: 'tag playing' }, t('table.playing'))),
         el('div', { class: 'tmeta' }, [
           t('table.blinds', { sb: tb.blinds[0], bb: tb.blinds[1] }),
@@ -409,10 +425,37 @@ function renderLobby() {
           t('table.people' + (tb.bots > 1 ? '.bots' : tb.bots > 0 ? '.bot' : ''), { n: tb.people, bots: tb.bots, max: tb.max }),
           tb.host ? t('table.host', { name: tb.host }) : null,
         ].filter(Boolean).map((words, i) => [i > 0 ? ' · ' : null, el('span', {}, words)]).flat())),
-      el('button', { class: 'get', type: 'button', disabled: tb.seats >= tb.max,
+      el('button', { class: 'primary', type: 'button', disabled: tb.seats >= tb.max,
                      onclick: () => enterTable(tb) }, t('table.enter')))));
   }
   $('create-open').disabled = Boolean(S.lobby && !S.lobby.can_create);
+  renderMyFace();
+}
+
+// The portrait beside the name: what the others will see. Until one is chosen
+// it is the one that goes with the name in the box.
+function renderMyFace() {
+  fill($('my-face-picture'), faceEl({ name: $('name').value.trim() || '?', face: S.myFace }));
+}
+
+// All there is to choose from: one press takes it.
+function showFaces() {
+  const box = $('faces');
+  const choose = (face) => {
+    S.myFace = face;
+    remember(localStorage, 'th.face', String(face));
+    renderMyFace();
+    box.close();
+  };
+  fill(box,
+    el('div', { class: 'head' }, el('h2', {}, t('face.title')), closeButton(() => box.close())),
+    el('div', { class: 'body faces' }, Array.from({ length: FACES }, (_, i) => el('button', {
+      type: 'button', 'aria-label': t('face.number', { n: i + 1 }), 'aria-pressed': String(S.myFace === i + 1),
+      onclick: () => choose(i + 1) }, faceEl({ face: i + 1 })))),
+    S.myFace > 0 && el('div', { class: 'foot' }, el('button', { type: 'button', onclick: () => choose(0) }, t('face.auto'))));
+  box.showModal();
+  const mine = box.querySelector('[aria-pressed="true"]');
+  if (mine) mine.focus();
 }
 
 // The name in the box, remembered; null (and a word why) when it is empty.
@@ -450,6 +493,9 @@ function sitAt(id, password) {
   if (S.online) sendJoin();   // otherwise it is sent as soon as the connection opens
 }
 
+// The × at the top of a dialog.
+const closeButton = (run) => el('button', { class: 'tool', type: 'button', 'aria-label': t('summary.close'), title: t('summary.close'), onclick: run }, pic('i-close'));
+
 // Something is wrong with what was asked for in this window.
 function dialogError(box, text) {
   box.querySelector('.error').textContent = text;
@@ -467,7 +513,7 @@ function askPassword(tb) {
   fill(box,
     el('div', { class: 'head' },
       el('h2', {}, t('password.title', { name: tableName(tb.id, tb.name) })),
-      el('button', { class: 'quiet', type: 'button', onclick: () => box.close() }, t('summary.close'))),
+      closeButton(() => box.close())),
     el('div', { class: 'body form-grid' }, input, el('p', { class: 'error', role: 'alert' })),
     el('div', { class: 'foot' }, el('button', { class: 'primary', type: 'button', onclick: go }, t('password.button'))));
   box.showModal();
@@ -507,7 +553,7 @@ function showCreate() {
   fill(box,
     el('div', { class: 'head' },
       el('h2', {}, t('create.title')),
-      el('button', { class: 'quiet', type: 'button', onclick: () => box.close() }, t('summary.close'))),
+      closeButton(() => box.close())),
     el('div', { class: 'body form-grid' },
       el('label', { for: 'create-name' }, t('create.name')), tname,
       el('label', { for: 'create-blinds' }, t('create.blinds')), blinds,
@@ -532,22 +578,21 @@ function renderGame() {
   const yours = Boolean(st && st.actions);
   document.title = (yours ? '● ' + t('turn.yours') + ' · ' : '') + t('title');
   if (!st) return;
-  // Anyone seated may leave, or ask to end or restart (alone with bots it
-  // happens at once; with other people they all have to agree).
-  $('manage').hidden = !st.seats[st.you];
-  $('end-game').hidden = Boolean(st.game_over);
-  // The host may close a table of their own; the main table always stays.
-  $('close-table').hidden = !(st.host === st.you && st.table && st.table.id !== 1);
-  fill($('meta'), st.table && el('b', {}, tableName(st.table.id, st.table.name)),
-       el('span', {}, (st.hand > 0 ? t('meta.hand', { n: st.hand }) + ' · ' : '') +
-                      t('meta.blinds', { sb: st.blinds[0], bb: st.blinds[1] })));
+  if (st.table) {
+    $('table-number').textContent = tableNumber(st.table.id);
+    label('table-menu', t('table.menu', { n: tableNumber(st.table.id), name: tableName(st.table.id, st.table.name) }));
+  }
+  $('table-menu').hidden = !st.table;
+  $('blinds').hidden = $('more').hidden = false;
+  $('blinds').title = t('blinds.label', { sb: st.blinds[0], bb: st.blinds[1] });
+  $('blinds-words').textContent = `${st.blinds[0]} / ${st.blinds[1]}`;
+  $('present-words').textContent = t('present', { n: st.seats.filter((s) => !['disconnected', 'left'].includes(s.status)).length });
   // A new state (not the same one drawn again, say in another language):
   // what changed since the last one is shown moving.
   const fresh = st !== S.drawn;
   const before = fresh ? chipsBefore() : null;
   renderVote(st);
   renderChatControls(st);
-  // The seats last: they are fitted to the room your buttons leave and to the board.
   renderActions(st);
   renderCenter(st);
   renderSeats(st);
@@ -564,146 +609,91 @@ function renderSeats(st) {
   const live = st.stage !== 'waiting';
   const winners = live ? [] : (st.result || []).map((r) => r.seat);
   const moves = lastMoves(S.log);
-  const nodes = [];
-  // On a phone the seats are spaced along the edge of the ring, for its
-  // shape, so the ones at the ends do not crowd.
-  const ring = $('seats');
-  S.shape = compact.matches && ring.clientWidth > 0 ? ring.clientHeight / ring.clientWidth : null;
-  for (const seat of st.seats) {
-    const at = seatPosition(seat.seat, st.you, st.seats.length, 1, S.shape);
+  const count = st.seats.length;
+  const places = seatPlaces(st.you, count, compact.matches);
+  // The more players, the smaller their plates.
+  $('table').classList.toggle('many', count > 7 && count <= 10);
+  $('table').classList.toggle('full', count > 10);
+  fill($('seats'), st.seats.map((seat) => {
+    const { side, at, chips } = places[seat.seat];
     const mine = seat.seat === st.you;
     const out = isOut(seat);
     const holding = live && (seat.status === 'active' || seat.status === 'allin' || seat.in_hand);
+    const cards = seat.cards ? seat.cards.map((code) => cardEl(code)) : holding ? [cardEl('back'), cardEl('back')] : [];
+    const dealt = st.hand > 0 && st.dealer === seat.seat;
+    const classes = ['seat', side, chips, mine && 'me', dealt && 'dealt', st.turn === seat.seat && 'turn',
+                     winners.includes(seat.seat) && 'winner', out && 'out', seat.status === 'folded' && 'folded'];
 
-    let cards = [];
-    if (seat.cards) cards = seat.cards.map(cardEl);
-    else if (holding) cards = [cardEl('back'), cardEl('back')];
-
-    const badges = [];
-    if (st.hand > 0 && st.dealer === seat.seat) {
-      badges.push(el('span', { class: 'badge dealer', title: t('badge.dealer.label') }, t('badge.dealer')));
-    }
-    if (st.small_blind === seat.seat) {
-      // With two players the dealer posts the small blind: two marks, less room.
-      badges.push(el('span', { class: 'badge', title: t('badge.small_blind.label') },
-                     t(badges.length > 0 ? 'badge.small_blind.short' : 'badge.small_blind')));
-    }
-    if (st.big_blind === seat.seat) {
-      badges.push(el('span', { class: 'badge', title: t('badge.big_blind.label') }, t('badge.big_blind')));
-    }
-
-    const turn = st.turn === seat.seat;
-    const classes = ['seat', mine && 'me', turn && 'turn', winners.includes(seat.seat) && 'winner', out && 'out',
-                     seat.status === 'folded' && 'folded',
-                     // where a chat bubble has room
-                     at.y < 30 && 'far', at.x < 25 && 'left', at.x > 75 && 'right'];
     // The host may send anyone else away: a bot at once, a person after asking.
     const kick = () => send({ type: 'kick', seat: seat.seat });
     // A bot goes at once (×); for a person a menu: mute in chat, or remove.
     const hosting = st.host === st.you && !mine && seat.status !== 'left';
     const remove = !hosting ? null
       : seat.bot ? el('button', { class: 'remove', type: 'button', title: t('kick.label', { name: seat.name }),
-                                  'aria-label': t('kick.label', { name: seat.name }), onclick: kick }, '×')
+                                  'aria-label': t('kick.label', { name: seat.name }), onclick: kick }, pic('i-close'))
       : el('button', { class: 'remove more', type: 'button', title: t('seat.menu', { name: seat.name }),
                        'aria-label': t('seat.menu', { name: seat.name }), 'aria-haspopup': 'menu',
-                       onclick: (e) => openSeatMenu(seat.name, e.currentTarget) }, '•••');
-    // Names are drawn in capitals, unless that would make two of them the same.
-    const alike = st.seats.some((other) => other !== seat && other.name.toUpperCase() === seat.name.toUpperCase());
-    // A plate like the ones on televised tournaments: the picture over the
-    // chips, the cards standing on the name, and what the player just did.
-    nodes.push(el('div', { class: classes.filter(Boolean).join(' '), 'data-seat': seat.seat, style: `left:${at.x}%;top:${at.y}%` },
+                       onclick: toggles((button) => openSeatMenu(seat.name, button)) }, pic('i-more'));
+    const marks = [
+      st.host === seat.seat && el('i', { class: 'mark', title: t('badge.host.label') }, pic('i-star')),
+      seat.muted && el('i', { class: 'mark muted', title: t('muted.tag') }, pic('i-muted')),
+    ];
+    return el('div', { class: classes.filter(Boolean).join(' '), 'data-seat': seat.seat, style: mine ? null : `--at:${at}%` },
+      dealt && el('div', { class: 'dealer', title: t('badge.dealer.label') },
+                  el('span', { class: 'whole' }, t('badge.dealer.label')), el('span', { class: 'short' }, t('badge.dealer'))),
+      lineEl(st, seat, moves.get(seat.name)),
+      el('div', { class: 'cards' + (seat.cards ? ' open' : '') }, cards),
       el('div', { class: 'plate' },
-        faceEl(seat),
-        el('div', { class: 'cards' }, cards),
-        el('div', { class: 'badges' }, badges),
-        el('div', { class: 'name' + (alike ? ' as-written' : ''), title: seat.name },
-          el('span', { class: 'words' }, mine ? `${seat.name} (${t('you')})` : seat.name),
-          st.host === seat.seat && el('span', { class: 'host', title: t('badge.host.label') }, '★'),
-          seat.muted && el('span', { class: 'tag' }, t('muted.tag'))),
-        el('div', { class: 'stack' }, formatChips(seat.stack)),
-        lineEl(st, seat, moves.get(seat.name)),
-        remove,
-        bubbleEl(seat.name))));
-
-    if (seat.bet > 0) {
-      nodes.push(el('div', { class: 'bet', 'data-seat': seat.seat }, formatChips(seat.bet)));
-    }
-  }
-  fill($('seats'), nodes);
-  fitPlates();
-  placeBets();
+        faceEl(seat, marks),
+        el('div', { class: 'name', title: seat.name }, mine ? t('you') : seat.name),
+        el('div', { class: 'stack' + (seat.stack >= 10000 ? ' long' : '') }, el('i', {}, '$'), formatChips(seat.stack))),
+      seat.bet > 0 && betEl(seat.bet, { 'data-seat': seat.seat }),
+      remove,
+      bubbleEl(seat.name));
+  }));
+  shrinkWords();
 }
 
-// The line under the name (see seatLine); with a clock while it is their turn
-// or while a lost connection may still come back.
+// Chips, and how much they are worth.
+const betEl = (amount, attrs) => el('div', { class: 'bet' + (amount >= 1000 ? ' long' : ''), ...attrs }, pic('i-chip'), money(amount));
+
+// A name or a sum too long for its plate, or words too long for their tab, are
+// written smaller. What does not fit even then is cut off, with dots. Letters
+// do not shrink quite in proportion, so it is measured again after each go.
+function shrinkWords() {
+  let words = [...document.querySelectorAll('#seats :is(.name, .stack, .line)')];
+  for (let go = 0; go < 4 && words.length > 0; go++) {
+    const fits = words.map((node) => {
+      const beside = 2 * parseFloat(getComputedStyle(node).paddingLeft);
+      return node.scrollWidth > node.clientWidth ? (node.clientWidth - beside - 0.5) / (node.scrollWidth - beside) : 1;
+    });
+    words = words.filter((node, i) => {
+      if (fits[i] === 1) return false;
+      const size = fits[i] * (parseFloat(node.style.getPropertyValue('--shrink')) || 1);
+      node.style.setProperty('--shrink', Math.max(0.68, size).toFixed(3));
+      node.classList.toggle('cut', size < 0.68);
+      return size >= 0.68;
+    });
+  }
+}
+
+// What the player just did, or how things stand with them (see seatLine); with
+// a clock while it is their turn or while a lost connection may still come back.
 function lineEl(st, seat, move) {
-  const { key, style, n, hand } = seatLine(st, seat, move);
-  const words = t(key, { n: formatChips(n), hand: handName(S.lang, hand) });
-  const waiting = key === 'status.away';
-  return el('div', { class: 'line ' + style, title: waiting ? null : words,
-                     'data-away-until': waiting ? Date.now() + n * 1000 : null },
-            words, style === 'turn' && S.turnEndsAt ? [' ', el('span', { class: 'timer' })] : null);
-}
-
-// Two winners, or a long name: the result takes more lines than the pot did.
-// They hang down towards your cards, so that the board stays where it is. Only
-// a table too low for that lets the board make way.
-function hangResult() {
-  const result = document.querySelector('#center .result'), hand = document.querySelector('.seat.me .cards');
-  if (!result || !hand) return;
-  result.style.marginBottom = '';
-  const box = result.getBoundingClientRect(), room = hand.getBoundingClientRect().top - 4 - box.bottom;
-  const more = box.height - parseFloat(getComputedStyle(result).minHeight);
-  if (more < 1) return;
-  // The middle of the table is centred: what is not counted here moves it down by half.
-  result.style.marginBottom = -Math.max(-14, Math.min(more, 2 * room)) + 'px';
-}
-
-// Many players at a small table: every plate shrinks, just enough that no two
-// touch; and those at the sides make way for the cards in the middle.
-function fitPlates() {
-  hangResult();
-  const ring = $('seats'), seats = [...ring.querySelectorAll('.seat')], least = 0.65;
-  for (const seat of seats) seat.style.marginLeft = '';
-  ring.style.setProperty('--fit', 1);
-  const fit = plateFit(seats.map((seat) => boxOn(ring, seat)), 6, least);
-  ring.style.setProperty('--fit', fit);
-  const cards = document.querySelector('#center .board');
-  if (!cards) return;
-  const plates = seats.map((seat) => boxOn(ring, seat)), table = boxOn(ring, $('table'));
-  const edge = table.width / 2 + 6;        // a little into the margin around the table
-  const across = clearOfBoard(plates, boxOn(ring, cards), 4, table.x - edge, table.x + edge);
-  seats.forEach((seat, i) => { seat.style.marginLeft = across[i] - plates[i].x + 'px'; });
-  // Nearer to their neighbours now, perhaps.
-  ring.style.setProperty('--fit', fit * plateFit(plates.map((plate, i) => ({ ...plate, x: across[i] })), 6, least / fit));
-}
-
-// Where something lies on the ring: its middle and its size.
-function boxOn(ring, node) {
-  const from = ring.getBoundingClientRect(), r = node.getBoundingClientRect();
-  return { x: r.left + r.width / 2 - from.left, y: r.top + r.height / 2 - from.top, width: r.width, height: r.height };
-}
-
-// Put each bet on the felt just inside its seat. Needs the seats' real sizes,
-// so it runs after they are on the page, and again when the window changes.
-function placeBets() {
-  const ring = $('seats');
-  const middle = { x: ring.clientWidth / 2, y: ring.clientHeight / 2 };
-  const cards = document.querySelector('#center .board');
-  const board = cards && boxOn(ring, cards);
-  for (const chips of ring.querySelectorAll('.bet')) {
-    const seat = ring.querySelector(`.seat[data-seat="${chips.dataset.seat}"]`);
-    if (!seat) continue;
-    // Room for half the plate and half the chips, whichever side they meet on.
-    const width = chips.offsetWidth, height = chips.offsetHeight, plate = boxOn(ring, seat);
-    let at = chipPlace(plate, middle, { width: plate.width + width, height: plate.height + height }, 6);
-    // Your cards reach up towards the pot: your chips lie beside them.
-    const hand = seat.classList.contains('me') && boxOn(ring, seat.querySelector('.cards'));
-    if (hand && hand.width > 0) at = { x: hand.x + (hand.width + width) / 2 + 8, y: hand.y - hand.height * 0.15 };
-    if (board) at = besideBoard({ ...at, width, height }, board, plate, 4);
-    chips.style.left = at.x + 'px';
-    chips.style.top = at.y + 'px';
+  const said = seatLine(st, seat, move);
+  if (!said) return null;
+  const { key, style, n, hand } = said;
+  if (key === 'status.away') {
+    return el('div', { class: 'line away', 'data-away-until': Date.now() + n * 1000 }, t(key, { n }));
   }
+  if (style === 'won') {
+    return el('div', { class: 'line won' }, el('b', {}, '+' + money(n)), hand && el('span', { class: 'with' }, ' · ' + handName(S.lang, hand)));
+  }
+  return el('div', { class: 'line ' + style },
+    el('span', { class: 'words' }, t(key, { hand: handName(S.lang, hand) })),
+    // How much: on a wide screen the chips on the felt say it.
+    n > 0 ? el('b', { class: 'bet-too' }, ' ' + money(n)) : null,
+    style === 'turn' && S.turnEndsAt ? [el('span', { class: 'dot' }, ' · '), el('span', { class: 'timer' })] : null);
 }
 
 // ---------------------------------------------------------------- motion
@@ -725,8 +715,8 @@ function middleOf(node) {
 
 const seatNode = (seat) => document.querySelector(`#seats .seat[data-seat="${seat}"]`);
 
-// Where the chips lie before a redraw: each bet on the felt (none on a narrow
-// screen, where bets are written in the seat), and the pot.
+// Where the chips lie before a redraw: each bet on the felt (none on a phone,
+// where the plate says how much), and the pot.
 function chipsBefore() {
   const bets = new Map();
   for (const chips of document.querySelectorAll('#seats .bet')) {
@@ -739,7 +729,7 @@ function chipsBefore() {
 
 // A pile of chips that flies over the page from one point to another, then goes.
 function flyChips(from, to, words, delay = 0) {
-  const ghost = el('div', { class: 'bet flying', style: `left:${from.x}px;top:${from.y}px` }, words);
+  const ghost = el('div', { class: 'bet flying', style: `left:${from.x}px;top:${from.y}px` }, pic('i-chip'), words);
   document.body.append(ghost);
   const move = ghost.animate([
     { transform: 'translate(-50%, -50%)', opacity: 1 },
@@ -809,8 +799,8 @@ function animateChange(prev, st, before) {
     const from = middleOf(node.querySelector('.plate') || node), at = middleOf(chips);
     if (at.width === 0) continue;
     chips.animate([
-      { transform: `translate(calc(-50% + ${from.x - at.x}px), calc(-50% + ${from.y - at.y}px)) scale(0.6)`, opacity: 0 },
-      { transform: 'translate(-50%, -50%)', opacity: 1 },
+      { transform: `translate(${from.x - at.x}px, ${from.y - at.y}px) scale(0.6)`, opacity: 0 },
+      { transform: 'none', opacity: 1 },
     ], { duration: 300, easing: EASE });
   }
 
@@ -822,7 +812,7 @@ function animateChange(prev, st, before) {
     for (const [seat, at] of before.bets) {
       const bet = prev.seats[seat] ? prev.seats[seat].bet : 0;
       if (bet > 0) {
-        flyChips(at, to, formatChips(bet));
+        flyChips(at, to, money(bet));
         gathered = true;
       }
     }
@@ -849,7 +839,7 @@ function animateChange(prev, st, before) {
     const from = before.pot || middleOf($('center'));
     for (const r of st.result || []) {
       const node = seatNode(r.seat);
-      if (node) flyChips(from, middleOf(node.querySelector('.plate') || node), formatChips(r.amount), gathered ? 420 : 150);
+      if (node) flyChips(from, middleOf(node.querySelector('.plate') || node), money(r.amount), gathered ? 420 : 150);
     }
   }
 }
@@ -876,19 +866,24 @@ function renderVote(st) {
 function renderCenter(st) {
   const live = st.stage !== 'waiting';
   const results = (!live && st.result) || [];
-  const nodes = [st.game_over ? el('div', { class: 'over' }, t('over.title'))
-                              : el('div', { class: 'stage' }, t('stage.' + st.stage))];
-  // The places for the five cards are always there, and the result has the
-  // pot's, so that nothing moves when a hand begins or ends.
-  nodes.push(el('div', { class: 'board' }, [0, 1, 2, 3, 4].map((i) => cardEl(st.board[i] || 'slot'))));
-  // Several winners on a phone: a short line each, their plates say with what.
-  const short = compact.matches && results.length > 1;
-  nodes.push(live
-    ? el('div', { class: 'pot' }, el('span', {}, t('pot')), el('b', {}, formatChips(st.pot)))
-    : el('div', { class: 'result' }, results.map((r) => el('div', {},
+  // Several winners: a short line each, their plates say with what.
+  const short = results.length > 1;
+  const above = st.game_over ? [el('div', { class: 'over' }, t('over.title'))]
+    : live ? [el('div', { class: 'stage' }, t('stage.' + st.stage)),
+              el('div', { class: 'pot' }, el('span', {}, t('pot')), el('b', {}, money(st.pot)))]
+    : results.length > 0 ? [el('div', { class: 'result' }, results.map((r) => el('div', {},
         t(r.hand && !short ? 'result.win.hand' : 'result.win',
-          { name: r.name, n: formatChips(r.amount), hand: handName(S.lang, r.hand) })))));
-  fill($('center'), nodes);
+          { name: r.name, n: money(r.amount), hand: handName(S.lang, r.hand) }))))]
+    : [el('div', { class: 'stage' }, t('stage.waiting'))];
+  // The places for the five cards are always there, and what is written about
+  // the hand stands on them, so that nothing moves when a hand begins or ends.
+  fill($('center'), el('div', { class: 'above' }, above),
+       el('div', { class: 'board' }, [0, 1, 2, 3, 4].map((i) => cardEl(st.board[i] || 'slot', true))));
+  // Three lines are written smaller; if that is not enough, the winners are only counted.
+  const result = $('center').querySelector('.result');
+  const lines = () => Math.round(result.offsetHeight / parseFloat(getComputedStyle(result).lineHeight));
+  if (result && lines() > 2) result.classList.add('long');
+  if (short && lines() > 3) fill($('center').querySelector('.above'), el('div', { class: 'result' }, t('result.many', { n: results.length })));
 }
 
 // The box under the table. It is always the same size, so that nothing jumps
@@ -900,6 +895,7 @@ function renderActions(st) {
   const decision = decisionEl(instead ? { ...st, actions: null } : st);
   decision.classList.toggle('room', Boolean(instead));
   fill($('actions'), decision, instead ? el('div', { class: 'now' }, instead) : null);
+  for (const button of $('actions').querySelectorAll('.buttons button')) fitWords(button);
   // Other buttons in the same place: see the listener on #actions.
   const face = instead ? $('actions').lastChild.textContent : decisionKey(st);
   if (face !== S.face) S.facedAt = Date.now();
@@ -914,38 +910,40 @@ function sendOnce(message) {
   send(message);
 }
 
-// Whose turn it is and what it costs to stay in.
+// Over the buttons: whose turn it is, what it costs to stay in, and what your
+// cards make with the board.
 function turnLine(st, words) {
   const me = st.seats[st.you];
   const owed = toCall(st);
-  return el('div', { class: 'status-line' + (st.actions ? ' yours' : '') },
-    el('span', { class: 'words' }, words),
-    owed > 0 ? el('span', { class: 'to-call' }, t('turn.call') + ' ', el('b', {}, formatChips(owed))) : null,
-    // What your cards make with the board; and the keys, while they do something.
+  return el('div', { class: 'status-line' },
+    words ? el('span', { class: 'words' }, words) : null,
+    owed > 0 ? el('span', { class: 'to-call' }, t('turn.call', { n: money(owed) }))
+             : st.actions ? el('span', {}, t('turn.free')) : null,
     st.your_hand && me && me.cards
-      ? el('span', { class: 'made' }, el('span', { class: 'label' }, t('your.hand', { hand: '' })), handName(S.lang, st.your_hand)) : null,
-    st.actions ? el('span', { class: 'keys' }, t('keys.hint')) : null);
+      ? el('span', { class: 'made' }, el('span', { class: 'label' }, t('your.hand') + ' '), handName(S.lang, st.your_hand)) : null);
 }
 
-// Whose turn it is, for everyone but them.
+// Whom everyone is waiting for. Nothing on your own turn: your plate says so.
 function turnWords(st) {
   const who = st.seats[st.turn];
-  return st.actions ? t('turn.yours') : who ? t('turn.other', { name: who.name }) : t('turn.none');
+  return st.actions ? '' : who ? t('turn.other', { name: who.name }) : t('turn.none');
 }
+
+const statusLine = (words, attrs) => el('div', { class: 'status-line', ...attrs }, el('span', { class: 'words' }, words));
 
 // What there is to say and press for someone who has no part in a hand.
 // Null for a player in the hand that is going on.
 function otherActions(st) {
   const me = st.seats[st.you];
   if (st.game_over) {
-    return [el('div', { class: 'status-line' }, t('over.line')), el('div', { class: 'buttons' },
+    return [statusLine(t('over.line')), el('div', { class: 'buttons' },
       el('button', { class: 'primary', type: 'button', onclick: () => sendOnce({ type: 'new_game' }) }, t('manage.new')),
-      el('button', { type: 'button', onclick: showStandings }, t('over.show')))];
+      el('button', { class: 'outline', type: 'button', onclick: showStandings }, t('over.show')))];
   }
 
   // Ran out of time twice: not dealt in until they say they are here.
   if (me && me.idle) {
-    return [el('div', { class: 'status-line' }, t('idle.line')), el('div', { class: 'buttons' },
+    return [statusLine(t('idle.line')), el('div', { class: 'buttons' },
       el('button', { class: 'primary', type: 'button', onclick: () => sendOnce({ type: 'back' }) }, t('idle.back')))];
   }
 
@@ -953,7 +951,7 @@ function otherActions(st) {
   const busted = me && me.stack === 0 && !(st.stage !== 'waiting' && ['active', 'allin'].includes(me.status));
   const rebuy = busted
     ? el('button', { class: 'primary', type: 'button', onclick: () => sendOnce({ type: 'rebuy' }) },
-         t('rebuy', { n: formatChips(st.starting_chips || 0) }))
+         t('rebuy', { n: money(st.starting_chips || 0) }))
     : null;
 
   if (st.stage === 'waiting') {
@@ -963,18 +961,18 @@ function otherActions(st) {
     const absent = Boolean(st.host_idle) && st.host !== st.you;
     const leads = st.host == null || st.host < 0 || st.host === st.you || absent;
     const host = st.seats[st.host];
-    const line = st.next_hand_in != null ? el('div', { class: 'status-line', 'data-countdown': true })
-               : busted ? el('div', { class: 'status-line' }, t('start.busted'))
-               : absent && host ? el('div', { class: 'status-line' }, t('start.host.idle', { name: host.name }))
-               : ready < 2 ? el('div', { class: 'status-line' }, t('start.need'))
-               : !leads && host ? el('div', { class: 'status-line' }, t('start.host', { name: host.name }))
-               : null;
+    const line = st.next_hand_in != null ? statusLine('', { 'data-countdown': true })
+               : statusLine(busted ? t('start.busted')
+                            : absent && host ? t('start.host.idle', { name: host.name })
+                            : ready < 2 ? t('start.need')
+                            : !leads && host ? t('start.host', { name: host.name })
+                            : t('start.ready'));
     return [line, el('div', { class: 'buttons' },
       rebuy,
-      leads ? el('button', { class: rebuy ? '' : 'primary', type: 'button', disabled: ready < 2, onclick: () => sendOnce({ type: 'start' }) },
+      leads ? el('button', { class: rebuy ? 'outline' : 'primary', type: 'button', disabled: ready < 2, onclick: () => sendOnce({ type: 'start' }) },
                  t(st.hand > 0 ? 'start.next' : 'start')) : null,
       // Alone at the table, adding a bot is the next step: that button leads then.
-      leads ? el('button', { class: ready < 2 && !rebuy ? 'primary' : '', type: 'button', onclick: showAddBots }, t('bots.add')) : null)];
+      leads ? el('button', { class: ready < 2 && !rebuy ? 'primary' : 'outline', type: 'button', onclick: showAddBots }, t('bots.add')) : null)];
   }
 
   // A hand is going on, but without them.
@@ -993,35 +991,60 @@ function decisionEl(st) {
   const sizes = raiseSizes(st);         // only when you may raise
   const opening = st.current_bet === 0;
   const act = (action, amount) => sendOnce(amount == null ? { type: 'action', action } : { type: 'action', action, amount });
+  const words = (text) => el('span', { class: 'words' }, text);
+  const key = (what, letter) => t('key.hint', { what, key: letter });
 
   // Nobody gives up a hand by mistake that they can stay in for nothing.
-  const fold = el('button', { class: 'fold', type: 'button', 'data-key': 'f', disabled: !a || a.check,
-                              onclick: () => act('fold') }, t('action.fold'));
+  const giveUp = () => {
+    if (!a.check) return act('fold');
+    const asked = S.decision;
+    confirmThen(t('confirm.fold'), t('action.fold'), () => { if (S.decision === asked) act('fold'); }, false, t('confirm.fold.no'));
+    $('confirm').dataset.decision = asked;     // gone with the turn: see onMessage
+  };
+  const fold = el('button', { class: 'fold', type: 'button', 'data-key': 'f', disabled: !a, onclick: giveUp,
+                              title: key(t('action.fold'), 'F') }, pic('i-fold'), words(t('action.fold')));
   const allIn = Boolean(a) && !a.check && a.call >= me.stack;     // long words, and no raise to press: its room too
-  const stay = el('button', { class: allIn ? 'wide' : null, type: 'button', 'data-key': 'c', disabled: !a,
-                              onclick: () => act(a.check ? 'check' : 'call') },
-    !a ? t(toCall(st) > 0 ? 'action.call.plain' : 'action.check')
-    : a.check ? t('action.check')
-    : t(allIn ? 'action.call.allin' : 'action.call', { n: formatChips(a.call) }));
+  const stays = !a ? t(toCall(st) > 0 ? 'action.call.plain' : 'action.check')
+              : a.check ? t('action.check')
+              : t(allIn ? 'action.call.allin' : 'action.call', { n: money(a.call) });
+  const stay = el('button', { class: 'outline' + (allIn ? ' wide' : ''), type: 'button', 'data-key': 'c', disabled: !a,
+                              onclick: () => act(a.check ? 'check' : 'call'), title: key(stays, 'C') }, pic('i-check'), words(stays));
+  const raiseWords = words(t(opening ? 'bet.label' : 'action.raise.plain'));
   const raise = el('button', { class: 'primary', type: 'button', disabled: !sizes,
-                               onclick: () => act('raise', S.raiseTo) }, t(opening ? 'bet.label' : 'action.raise.plain'));
+                               onclick: () => act('raise', S.raiseTo) }, pic('i-bet'), raiseWords);
 
   const { min, max, half, pot } = sizes || { min: 0, max: 0, half: 0, pot: 0 };
   const label = t(opening ? 'bet.label' : 'raise.label');
   const slider = el('input', { type: 'range', min, max, step: 1, value: min, disabled: !sizes, 'aria-label': label });
-  const number = el('input', { type: 'number', min, max, step: 1, disabled: !sizes, 'data-key': 'r', 'aria-label': label });
-  const presets = [['preset.min', min], ['preset.half', half], ['preset.pot', pot], ['preset.max', max]].map(([key, size]) =>
-    ({ size, button: el('button', { class: 'small', type: 'button', disabled: !sizes, onclick: () => set(size, null) }, t(key)) }));
+  const number = el('input', { type: 'number', inputmode: 'numeric', min, max, step: 1, disabled: !sizes, 'data-key': 'r',
+                               'aria-label': label, title: key(label, 'R') });
+  const presets = [['preset.half', half], ['preset.pot', pot], ['preset.max', max]].map(([name, size]) =>
+    ({ size, button: el('button', { class: 'preset', type: 'button', disabled: !sizes, onclick: () => set(size, null) }, t(name)) }));
+  // One big blind more or less at a time
+  const blind = st.blinds[1];
+  const step = (by, name, ...pics) => el('button', { class: 'step ' + name, type: 'button', disabled: !sizes, tabindex: -1,
+    'aria-label': t('step.' + name, { n: money(blind) }), title: t('step.' + name, { n: money(blind) }),
+    onclick: () => set(S.raiseTo + by, null) }, ...pics.map(pic));
+  const less = step(-blind, 'less', 'i-down', 'i-minus'), more = step(blind, 'more', 'i-up', 'i-plus');
+
+  // The whole box is there to type in, not only the figures.
+  const box = el('div', { class: 'box', onclick: (e) => { if (!e.target.closest('button')) number.focus(); } },
+                 less, el('span', { class: 'unit' }, '$'), number, more);
+  const digits = () => box.style.setProperty('--digits', Math.max(1, number.value.length));
 
   const set = (value, from) => {
     S.raiseTo = clampRaise(value, sizes);
     if (from !== slider) slider.value = S.raiseTo;
     if (from !== number) number.value = S.raiseTo;
-    raise.textContent = t(S.raiseTo >= max ? 'action.allin' : opening ? 'action.bet' : 'action.raise', { n: formatChips(S.raiseTo) });
+    digits();
+    raiseWords.textContent = t(S.raiseTo >= max ? 'action.allin' : opening ? 'action.bet' : 'action.raise', { n: money(S.raiseTo) });
+    if (raise.isConnected) fitWords(raise);
     const share = max > min ? (S.raiseTo - min) / (max - min) : 1;
     slider.style.setProperty('--filled', (share * 100).toFixed(1) + '%');
     const chosen = presets.find((p) => p.size === S.raiseTo);
     for (const p of presets) p.button.classList.toggle('on', p === chosen);
+    less.disabled = S.raiseTo <= min;
+    more.disabled = S.raiseTo >= max;
   };
   if (sizes) {
     set(S.raiseTo, null);
@@ -1029,6 +1052,7 @@ function decisionEl(st) {
     // While typing, a half-written number is left alone; it is checked on leaving the box.
     number.addEventListener('input', () => {
       const typed = Number(number.value);
+      digits();
       if (Number.isInteger(typed) && typed >= min && typed <= max) set(typed, number);
     });
     number.addEventListener('change', () => set(number.value, null));
@@ -1036,12 +1060,23 @@ function decisionEl(st) {
       if (e.key === 'Enter') { set(number.value, null); act('raise', S.raiseTo); }
     });
   }
+  else number.value = '';
 
   return el('div', { class: 'decision' },
     turnLine(st, turnWords(st)),
     el('div', { class: 'buttons' }, fold, stay, raise),
-    el('div', { class: 'raise-row' }, el('span', { class: 'label' }, label), number, slider,
-      el('div', { class: 'segmented' }, presets.map((p) => p.button))));
+    el('div', { class: 'amount' },
+      box, presets.map((p) => p.button), slider));
+}
+
+// Words too long for a button are written smaller, or without its picture (see
+// the four steps in style.css).
+function fitWords(button) {
+  delete button.dataset.fit;
+  const inside = document.createRange(), style = getComputedStyle(button);
+  inside.selectNodeContents(button);
+  const tooLong = () => inside.getBoundingClientRect().width > button.clientWidth - 2 * parseFloat(style.paddingLeft) + 0.5;
+  for (let step = 1; step <= 4 && tooLong(); step++) button.dataset.fit = step;
 }
 
 // One line of the log; `only` appends just that event instead of redrawing.
@@ -1070,21 +1105,19 @@ function renderLog(only) {
 
 // ---------------------------------------------------------------- chat
 
-const PHRASES = ['good_luck', 'nice_hand', 'well_played', 'thinking', 'wow', 'gg'];
+const PHRASES = ['good_luck', 'nice_hand', 'well_played', 'gg'];     // the server knows a few more
 
 const myOwnName = () => (S.state && S.state.seats[S.state.you] ? S.state.seats[S.state.you].name : S.wantName);
 
 // A quick phrase in the reader's language; anything else as it was typed.
 const chatWords = (m) => (m.phrase && hasString('en', 'phrase.' + m.phrase) ? t('phrase.' + m.phrase) : String(m.text || ''));
 
-// The side panel shows the hand log or the chat; the chat tab counts what came in unseen.
+// The side panel shows the chat or the log; the chat tab counts what came in unseen.
 function renderSide() {
   const chat = S.side === 'chat';
   if (chatInSight()) S.unread = 0;
-  $('log').hidden = chat;
+  $('log-panel').hidden = chat;
   $('chat').hidden = !chat;
-  $('tab-log').classList.toggle('on', !chat);
-  $('tab-chat').classList.toggle('on', chat);
   $('tab-log').setAttribute('aria-selected', String(!chat));
   $('tab-chat').setAttribute('aria-selected', String(chat));
   const count = S.unread > 99 ? '99+' : String(S.unread);
@@ -1123,8 +1156,8 @@ function showSide(which) {
   }
 }
 
-// Like Messages: your own lines on the right in blue, others on the left in
-// grey with the name over the first of a run.
+// Others on the left with their portrait, name and the time; your own lines on
+// the right, in black. Lines one right after another share all that.
 function renderChat() {
   const box = $('chat-lines');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -1134,10 +1167,12 @@ function renderChat() {
   }
   else {
     fill(box, S.chat.map((m, i) => {
-      const mine = m.name === me;
-      const run = i > 0 && S.chat[i - 1].name === m.name;
+      const mine = m.name === me, when = timeOfDay(m.at), before = S.chat[i - 1];
+      const run = Boolean(before) && before.name === m.name && timeOfDay(before.at) === when;
+      const from = [mine ? null : m.name, when].filter(Boolean).join(' • ');
       return el('li', { class: 'msg' + (mine ? ' mine' : '') + (run ? ' run' : '') },
-        !mine && !run ? el('div', { class: 'from' }, m.name) : null,
+        run ? null : faceEl(m),
+        run || !from ? null : el('div', { class: 'from' }, from),
         el('div', { class: 'text' }, chatWords(m)));
     }));
   }
@@ -1175,22 +1210,20 @@ function bubbleEl(name, popping = false) {
 function popBubble(name) {
   if (!S.state) return;
   const seat = S.state.seats.find((s) => s.name === name);
-  const plate = seat && document.querySelector(`#seats .seat[data-seat="${seat.seat}"] .plate`);
-  if (!plate) return;
-  for (const old of plate.querySelectorAll('.say')) old.remove();
+  const place = seat && seatNode(seat.seat);
+  if (!place) return;
+  for (const old of place.querySelectorAll('.say')) old.remove();
   const bubble = bubbleEl(name, true);
-  if (bubble) plate.append(bubble);
+  if (bubble) place.append(bubble);
 }
 
 // The host's menu for a person's seat, like a context menu: mute or let chat
 // again, and remove from the table.
 function openSeatMenu(name, anchor) {
-  closeMenu();
   const find = () => S.state && S.state.seats.find((s) => s.name === name);
   const seat = find();
   if (!seat) return;
-  const item = (label, run, danger) => el('button', { type: 'button', role: 'menuitem', class: danger ? 'danger' : '',
-    onclick: () => { closeMenu(); const now = find(); if (now) run(now); } }, label);
+  const item = (words, run, danger) => menuItem(words, () => { const now = find(); if (now) run(now); }, danger);
   const kick = (now) => confirmThen(t('confirm.kick', { name }), t('kick.label', { name }),
                                     () => { const still = find(); if (still) send({ type: 'kick', seat: still.seat }); });
   showMenu(t('seat.menu', { name }), anchor,
@@ -1198,36 +1231,75 @@ function openSeatMenu(name, anchor) {
     item(t('menu.remove'), kick, true));
 }
 
-// On a phone the bar's buttons (end, restart, leave, close) are in a menu:
-// each item presses the button it stands for.
-function openMoreMenu(anchor) {
-  closeMenu();
-  const items = [...$('manage').querySelectorAll('button')].filter((b) => !b.hidden).map((b) =>
-    el('button', { type: 'button', role: 'menuitem', class: b.classList.contains('destructive') ? 'danger' : '',
-                   onclick: () => { closeMenu(); b.click(); } }, b.textContent));
-  if (items.length > 0) showMenu(t('more.label'), anchor, ...items);
+const menuItem = (words, run, danger = false) => el('button', { type: 'button', role: 'menuitem', class: danger ? 'danger' : '',
+  onclick: () => { closeMenu(); run(); } }, words);
+
+// The gear: end or restart the game, leave, close the table. With other people
+// at the table the first two only ask: everyone has to agree.
+function openGameMenu(anchor) {
+  const st = S.state;
+  if (!st) return;
+  const together = !st.solo;
+  showMenu(t('more.label'), anchor,
+    st.game_over ? null : menuItem(t('manage.end'), () => confirmThen(t(together ? 'confirm.end.vote' : 'confirm.end'), t('manage.end'), () => send({ type: 'end_game' }))),
+    // Between hands of a finished game nothing is lost by starting over: no need to ask.
+    menuItem(t('manage.new'), () => (S.state && S.state.game_over ? send({ type: 'new_game' })
+      : confirmThen(t(together ? 'confirm.new.vote' : 'confirm.new'), t('manage.new'), () => send({ type: 'new_game' })))),
+    menuItem(t('manage.leave'), askToLeave, true),
+    // The host may close a table of their own; the main table always stays.
+    st.host === st.you && st.table && st.table.id !== 1 ? menuItem(t('manage.close'), () => confirmThen(
+      t('confirm.close', { name: tableName(st.table.id, st.table.name) }), t('manage.close'), () => send({ type: 'close_table' }), true), true) : null);
 }
 
-// A small menu by the button that opened it, below it if there is room.
-function showMenu(label, anchor, ...items) {
-  const menu = el('div', { id: 'seat-menu', class: 'menu', role: 'menu', 'aria-label': label }, ...items);
+function askToLeave() {
+  confirmThen(t('confirm.leave'), t('manage.leave'), () => send({ type: 'leave' }));
+}
+
+// The table's number in the bar: which table this is, and the way to the others.
+function openTableMenu(anchor) {
+  const st = S.state;
+  if (!st || !st.table) return;
+  const host = st.seats[st.host];
+  showMenu(tableNumber(st.table.id), anchor,
+    el('div', { class: 'about' }, el('b', {}, tableName(st.table.id, st.table.name)),
+      [st.hand > 0 ? t('table.about.hand', { n: st.hand }) : null, t('blinds.label', { sb: st.blinds[0], bb: st.blinds[1] }),
+       st.starting_chips ? t('table.about.chips', { n: money(st.starting_chips) }) : null,
+       host ? t('table.about.host', { name: host.name }) : null].filter(Boolean).join(' · ')),
+    S.summary ? menuItem(t('summary.button'), openSummary) : null,
+    menuItem(t('table.other'), askToLeave));
+}
+
+// A small menu by the button that opened it, below it if there is room. Pressed
+// again, that button puts it away.
+function showMenu(name, anchor, ...items) {
+  closeMenu();
+  const menu = el('div', { id: 'menu', class: 'menu', role: 'menu', 'aria-label': name }, ...items);
+  menu.openedBy = anchor;
   document.body.append(menu);
   const at = anchor.getBoundingClientRect();
   const left = Math.min(at.left, window.innerWidth - menu.offsetWidth - 8);
   const below = at.bottom + 6 + menu.offsetHeight < window.innerHeight;
   menu.style.left = Math.max(8, left) + 'px';
-  menu.style.top = (below ? at.bottom + 6 : at.top - 6 - menu.offsetHeight) + 'px';
+  menu.style.top = Math.max(8, below ? at.bottom + 6 : at.top - 6 - menu.offsetHeight) + 'px';
   menu.querySelector('button').focus();
 }
 
 function closeMenu() {
-  const menu = $('seat-menu');
+  const menu = $('menu');
   if (menu) menu.remove();
+  return menu;
 }
 
+// Opens a menu, or puts it away when it is the one that is open.
+const toggles = (open) => (e) => {
+  const button = e.currentTarget, was = $('menu');
+  if (was && was.openedBy === button) closeMenu();
+  else open(button);
+};
+
 document.addEventListener('pointerdown', (e) => {
-  const menu = $('seat-menu');
-  if (menu && !menu.contains(e.target) && !e.target.closest('.more, .more-button')) closeMenu();
+  const menu = $('menu');
+  if (menu && !menu.contains(e.target) && !menu.openedBy.contains(e.target)) closeMenu();
   // A tap outside the sheet puts it away, as on iOS. Not while a dialog it
   // opened (the last hand) is up.
   if (S.sheet && !e.target.closest('.side, #side-open, dialog')) closeSheet();
@@ -1237,11 +1309,16 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('resize', closeMenu);
 // Turned from a phone layout to a wide one (or back): the panel is a column or a sheet.
-compact.addEventListener('change', () => { if (!compact.matches) closeSheet(); renderSide(); });
+compact.addEventListener('change', () => {
+  if (!compact.matches) closeSheet();
+  renderSide();
+  if (S.joined) renderGame();         // the seats have other places now
+});
 
 $('side-open').addEventListener('click', () => (S.sheet ? closeSheet() : openSheet('chat')));
 $('side-close').addEventListener('click', closeSheet);
-$('more').addEventListener('click', (e) => ($('seat-menu') ? closeMenu() : openMoreMenu(e.currentTarget)));
+$('more').addEventListener('click', toggles(openGameMenu));
+$('table-menu').addEventListener('click', toggles(openTableMenu));
 $('tab-log').addEventListener('click', () => showSide('log'));
 $('tab-chat').addEventListener('click', () => showSide('chat'));
 $('chat-form').addEventListener('submit', (e) => {
@@ -1271,7 +1348,7 @@ function renderSummary() {
     body.push(el('p', { class: 'hint' }, t('summary.no_showdown')));
   }
 
-  body.push(el('h3', {}, t('summary.result'), el('span', {}, '· ' + t('summary.pot', { n: formatChips(sum.pot) }))));
+  body.push(el('h3', {}, t('summary.result'), el('span', {}, '· ' + t('summary.pot', { n: money(sum.pot) }))));
   // A bet nobody called went back to the bettor and is not part of the pot.
   if (sum.returned && sum.returned.length > 0) {
     body.push(el('ul', {}, sum.returned.map((back) => el('li', {},
@@ -1284,13 +1361,13 @@ function renderSummary() {
     return el('tr', {},
       el('td', {}, p.seat === sum.you ? `${p.name} (${t('you')})` : p.name),
       el('td', { class: 'cards-cell' }, cards ? inlineCards(cards) : ''),
-      el('td', { class: net > 0 ? 'up' : net < 0 ? 'down' : '' }, (net > 0 ? '+' : '') + formatChips(net)));
+      el('td', { class: net > 0 ? 'up' : net < 0 ? 'down' : '' }, signedMoney(net)));
   }))));
 
   fill($('summary'),
     el('div', { class: 'head' },
       el('h2', {}, t('summary.title', { n: sum.hand })),
-      el('button', { class: 'quiet', type: 'button', onclick: () => $('summary').close() }, t('summary.close'))),
+      closeButton(() => $('summary').close())),
     el('div', { class: 'body' }, body));
 }
 
@@ -1302,12 +1379,12 @@ function renderStandings() {
     el('td', {}, row.seat === st.you ? `${row.name} (${t('you')})` : row.name,
        row.bot && el('span', { class: 'tag' }, t('bot.tag')),
        row.left && el('span', { class: 'tag' }, t('standings.left'))),
-    el('td', { class: 'chips' }, formatChips(row.stack)),
-    el('td', { class: row.net > 0 ? 'up' : row.net < 0 ? 'down' : '' }, (row.net > 0 ? '+' : '') + formatChips(row.net))));
+    el('td', { class: 'chips' }, money(row.stack)),
+    el('td', { class: row.net > 0 ? 'up' : row.net < 0 ? 'down' : '' }, signedMoney(row.net))));
   fill($('standings'),
     el('div', { class: 'head' },
       el('h2', {}, t('standings.title')),
-      el('button', { class: 'quiet', type: 'button', onclick: () => $('standings').close() }, t('summary.close'))),
+      closeButton(() => $('standings').close())),
     el('div', { class: 'body' },
       el('table', { class: 'nets' },
         el('thead', {}, el('tr', {}, el('th', {}, t('standings.player')),
@@ -1332,7 +1409,7 @@ function renderAddBots() {
   const choices = STYLES.map((style) => el('label', { class: 'style-choice' },
     el('input', { type: 'radio', name: 'bot-style', value: style, checked: style === botStyle,
                   onchange: () => { botStyle = style; } }),
-    el('div', {}, el('b', {}, t('style.' + style)), el('span', {}, t('style.' + style + '.about')))));
+    el('div', {}, el('b', {}, t('style.' + style)), el('span', {}, t('style.' + style + '.about'))), pic('i-check')));
   const count = el('input', { id: 'bot-count', type: 'number', min: 1, max: Math.max(1, free), step: 1, value: botCount });
   const go = el('button', { class: 'primary', type: 'button', disabled: free === 0 }, t('bots.button', { n: botCount }));
   const readCount = () => {
@@ -1349,7 +1426,7 @@ function renderAddBots() {
   fill($('bots'),
     el('div', { class: 'head' },
       el('h2', {}, t('bots.title')),
-      el('button', { class: 'quiet', type: 'button', onclick: () => $('bots').close() }, t('summary.close'))),
+      closeButton(() => $('bots').close())),
     el('div', { class: 'body' },
       el('fieldset', { class: 'styles' }, el('legend', {}, t('bots.style')), choices),
       el('label', { class: 'count-label', for: 'bot-count' }, t('bots.count')),
@@ -1365,12 +1442,13 @@ function showAddBots() {
 
 // Ask before something that cannot be undone.
 // `danger`: the answer is drawn red, for something that cannot be taken back.
-function confirmThen(question, yes, then, danger = false) {
+function confirmThen(question, yes, then, danger = false, no = t('confirm.cancel')) {
   const box = $('confirm');
+  delete box.dataset.decision;
   fill(box,
     el('p', {}, question),
     el('div', { class: 'foot' },
-      el('button', { type: 'button', onclick: () => box.close() }, t('confirm.cancel')),
+      el('button', { type: 'button', onclick: () => box.close() }, no),
       el('button', { class: danger ? 'primary danger' : 'primary', type: 'button', onclick: () => { box.close(); then(); } }, yes)));
   box.showModal();
 }
@@ -1441,7 +1519,11 @@ function tick() {
     }
   }
   const timer = document.querySelector('.seat.turn .timer');
-  if (timer && S.turnEndsAt) timer.textContent = formatSeconds((S.turnEndsAt - Date.now()) / 1000);
+  if (timer && S.turnEndsAt) {
+    const left = Math.max(0, Math.ceil((S.turnEndsAt - Date.now()) / 1000));
+    timer.textContent = left < 60 ? t('clock.seconds', { n: left }) : formatSeconds(left);
+    timer.parentNode.classList.toggle('low', left <= 10);
+  }
   for (const away of document.querySelectorAll('[data-away-until]')) {
     away.textContent = t('status.away', { n: Math.max(0, Math.ceil((Number(away.dataset.awayUntil) - Date.now()) / 1000)) });
   }
@@ -1451,13 +1533,14 @@ function tick() {
   }
   const countdown = document.querySelector('[data-countdown]');
   if (countdown && S.nextHandAt) {
-    countdown.textContent = t('start.countdown', { n: Math.max(0, Math.ceil((S.nextHandAt - Date.now()) / 1000)) });
+    countdown.firstChild.textContent = t('start.countdown', { n: Math.max(0, Math.ceil((S.nextHandAt - Date.now()) / 1000)) });
   }
 }
 
 // ---------------------------------------------------------------- the player's input
 
 $('create-open').addEventListener('click', showCreate);
+$('my-face').addEventListener('click', showFaces);
 
 $('lang').addEventListener('click', () => {
   S.lang = S.lang === 'zh' ? 'en' : 'zh';
@@ -1465,34 +1548,11 @@ $('lang').addEventListener('click', () => {
   renderAll();
 });
 
-$('summary-button').addEventListener('click', () => {
+function openSummary() {
   renderSummary();
   $('summary').showModal();
-});
-
-// With other people at the table these only ask: everyone has to agree.
-const together = () => Boolean(S.state && !S.state.solo);
-
-$('end-game').addEventListener('click', () => {
-  confirmThen(t(together() ? 'confirm.end.vote' : 'confirm.end'), t('manage.end'), () => send({ type: 'end_game' }));
-});
-
-// Between hands of a finished game nothing is lost by starting over: no need to ask.
-$('new-game').addEventListener('click', () => {
-  if (S.state && S.state.game_over) send({ type: 'new_game' });
-  else confirmThen(t(together() ? 'confirm.new.vote' : 'confirm.new'), t('manage.new'), () => send({ type: 'new_game' }));
-});
-
-$('leave').addEventListener('click', () => {
-  confirmThen(t('confirm.leave'), t('manage.leave'), () => send({ type: 'leave' }));
-});
-
-$('close-table').addEventListener('click', () => {
-  const tb = S.state && S.state.table;
-  if (!tb) return;
-  confirmThen(t('confirm.close', { name: tableName(tb.id, tb.name) }), t('manage.close'),
-              () => send({ type: 'close_table' }), true);
-});
+}
+$('summary-button').addEventListener('click', openSummary);
 
 // Clicking the dimmed page around a dialog closes it.
 for (const dialog of document.querySelectorAll('dialog')) {
@@ -1518,16 +1578,12 @@ document.addEventListener('keydown', (e) => {
   else target.click();
 });
 
-new ResizeObserver(() => {
-  // The window, or what a vote takes of a phone's screen, has changed.
-  // If the table has another shape now, the seats are placed again.
-  const ring = $('seats');
-  const shape = compact.matches && ring.clientWidth > 0 ? ring.clientHeight / ring.clientWidth : null;
-  const changed = (shape == null) !== (S.shape == null) || (shape != null && Math.abs(shape - S.shape) > 0.03);
-  if (S.joined && S.state && changed) return renderSeats(S.state);
-  fitPlates();
-  placeBets();
-}).observe($('seats'));
+// The portrait beside the name follows what is typed, a moment later.
+let faceTimer = 0;
+$('name').addEventListener('input', () => {
+  clearTimeout(faceTimer);
+  faceTimer = setTimeout(renderMyFace, 250);
+});
 
 $('name').value = remembered(localStorage, 'th.name') || '';
 renderAll();
