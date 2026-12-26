@@ -68,7 +68,8 @@
   <header class="bar">
     <!-- The page's name is on the browser's tab; here it is only read aloud. -->
     <h1 id="title" class="unseen"></h1>
-    <svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg>
+    <!-- At a table the logo leads back to the lobby. -->
+    <button id="home" class="home" type="button" disabled><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg></button>
     <!-- At a table: which one (press it for the rest), and the blinds -->
     <button id="table-menu" class="which" type="button" aria-haspopup="menu" hidden>
       <svg class="i-table" aria-hidden="true"><use href="#i-table"/></svg><b id="table-number"></b><svg class="i-down" aria-hidden="true"><use href="#i-down"/></svg>

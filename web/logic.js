@@ -122,6 +122,32 @@ export function isOut(seat) {
   return !seat.in_hand && ['folded', 'sitting_out', 'idle', 'disconnected', 'busted', 'left'].includes(seat.status);
 }
 
+// What getting up from the table now does to your cards: 'fold' while there is
+// something left to decide; 'stay' when there is not (you are all-in, or the
+// rest of the board is being dealt out) and they are played to the end; null
+// when you have none in play. The chips are kept in any case.
+export function cardsOnLeaving(state) {
+  const me = state && state.seats[state.you];
+  if (!me || state.stage === 'waiting' || !['active', 'allin'].includes(me.status)) return null;
+  return me.status === 'allin' || state.turn < 0 ? 'stay' : 'fold';
+}
+
+// The numbers of the tables count from the start again whenever the server does.
+// Only together with the time it was opened does one stand for a certain table.
+export const tableKey = (id, opened) => id + '@' + opened;
+
+// The secrets that close the tables opened from this browser, by tableKey, with
+// that of a new one (`made`, as the server sent it). Those of tables that are
+// not on the list any more go.
+export function withSecret(secrets, tables, made) {
+  const kept = {};
+  for (const tb of tables) {
+    const key = tableKey(tb.id, tb.opened);
+    if (secrets[key]) kept[key] = secrets[key];
+  }
+  return { ...kept, [tableKey(made.table, made.opened)]: made.key };
+}
+
 // A table named after a player, whose name is cut short where the whole would
 // be longer than a table's name may be.
 //   words   the table's name for a player's name

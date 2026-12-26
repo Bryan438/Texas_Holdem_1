@@ -143,7 +143,11 @@ select {
   border-bottom: 1px solid #c9c9cd;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
 }
-.logo { flex: none; width: calc(66 * var(--u)); height: calc(56 * var(--u)); margin-right: calc(57 * var(--u)); }
+/* The logo; at a table, the way back to the lobby */
+.home { flex: none; margin: 0 calc(45 * var(--u)) 0 calc(-12 * var(--u)); padding: calc(6 * var(--u)) calc(12 * var(--u)); border-radius: calc(12 * var(--u)); background: none; }
+.home:disabled { opacity: 1; }
+@media (hover: hover) { .home:hover:not(:disabled) { background: var(--pale); } }
+.logo { width: calc(66 * var(--u)); height: calc(56 * var(--u)); }
 .which, .blinds {
   flex: none;
   display: flex;
@@ -235,10 +239,13 @@ select {
 .table-row .number { flex: none; display: grid; justify-items: center; gap: 3px; width: 46px; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .table-row .number svg { width: 42px; height: 27px; }
 .table-row .tinfo { flex: 1; min-width: 0; }
-.table-row .tname { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; letter-spacing: -0.02em; }
+.table-row .tname { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; letter-spacing: -0.02em; }
 .table-row .tmeta { color: var(--soft); font-size: 13px; margin-top: 2px; }
 .table-row .tmeta span { display: inline-block; overflow-wrap: anywhere; }   /* a line ends between them, not in one */
 .table-row button { flex: none; }
+.table-row .tool { flex: none; width: 36px; height: 36px; margin: 0 -10px 0 -8px; }      /* or the empty place for it */
+.table-row .tool svg { width: 20px; height: 20px; }
+.table-row button.tool::after { content: ""; position: absolute; inset: -16px -10px -16px 0; }     /* easier to hit than it looks */
 
 .tag {
   display: inline-flex;
@@ -254,6 +261,7 @@ select {
   letter-spacing: 0;
   vertical-align: 2px;
 }
+.tname .tag { margin-left: 0; }          /* the gap between the parts of that row */
 .tag svg { width: 11px; height: 11px; }
 .tag.playing { background: var(--black); color: #fff; }
 
@@ -868,7 +876,8 @@ button.side-open, button.side-close { display: none; }
   body.seated, button { touch-action: manipulation; }   /* two quick taps are not a zoom */
 
   .bar { height: auto; min-height: 50px; flex-wrap: wrap; row-gap: 0; padding: max(5px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 5px max(12px, env(safe-area-inset-left)); }
-  .logo { width: 36px; height: 31px; margin-right: 6px; }
+  .home { margin: 0 0 0 -6px; padding: 5px 6px; border-radius: 10px; }
+  .logo { width: 36px; height: 31px; }
   .which { padding: 8px 7px; gap: 7px; }
   .blinds { margin-left: 8px; gap: 8px; }
   .i-chips { width: 23px; height: 22px; }
@@ -1052,7 +1061,8 @@ button.side-open, button.side-close { display: none; }
   .join { padding: 26px 14px 40px; }
   .card-panel h2 { font-size: 30px; margin-bottom: 14px; }
   .table-row { gap: 12px; padding: 13px 14px; }
-  .table-row button { padding: 10px 14px; }
+  .table-row .primary { padding: 10px 14px; }
+  .table-row .tool { width: 28px; margin: 0 -10px 0 -8px; }
 }
 
 /* An upright phone: a lost connection is said over the top of the table. The
@@ -1062,11 +1072,15 @@ button.side-open, button.side-close { display: none; }
   body.seated .bar .conn ~ .side-open { margin-left: auto; }
 }
 
-/* A narrow phone: the bar has just enough room for what is needed */
+/* A narrow phone: at the table the logo stands in for the picture beside the
+   number, and the bar has just enough room for what is needed. */
 @media (max-width: 400px) {
-  body.seated .logo { display: none; }
-  .bar { padding-left: 5px; }
-  body:not(.seated) .bar { padding-left: 12px; }
+  .which .i-table { display: none; }
+}
+@media (max-width: 359px) {
+  .home { padding-right: 2px; }
+  .which { padding-left: 3px; }
+  .blinds { margin-left: 4px; gap: 5px; }
 }
 
 /* A phone on its side: the table on the left, your buttons on the right */

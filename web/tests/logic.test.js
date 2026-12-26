@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { cardParts, seatPlaces, lastMoves, seatLine, isOut, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet, boardOn,
-         formatChips, formatSeconds, money, signedMoney, tableNumber, timeOfDay, toCall, connectionCheck, namedAfter, screenStaysOn } from '../logic.js';
+         formatChips, formatSeconds, money, signedMoney, tableNumber, timeOfDay, toCall, connectionCheck, namedAfter, screenStaysOn,
+         cardsOnLeaving, tableKey, withSecret } from '../logic.js';
 import { LANGUAGES, translate, handName, eventKey, eventPieces, errorText, allKeys } from '../i18n.js';
 import { portrait, seedOf, FACES } from '../avatar.js';
 
@@ -86,6 +87,35 @@ test('the screen stays on while there is something to play', () => {
   assert.equal(screenStaysOn({ ...seated, seats: [{}, { idle: true }] }, 0, 0), false);
   assert.equal(screenStaysOn(null, 0, 0), false);                             // in the lobby
   assert.equal(screenStaysOn({ you: -1, seats: [] }, 0, 0), false);
+});
+
+test('getting up asks first only while cards of yours are in play', () => {
+  const at = (stage, status, turn = 1) => cardsOnLeaving({ stage, turn, you: 1, seats: [{ status: 'active' }, { status }] });
+  for (const status of ['ready', 'busted', 'idle']) assert.equal(at('waiting', status, -1), null, status);
+  for (const status of ['folded', 'sitting_out', 'idle']) assert.equal(at('flop', status, 0), null, status);
+  // Somebody else's turn or yours: leaving folds either way.
+  assert.equal(at('preflop', 'active'), 'fold');
+  assert.equal(at('river', 'active', 0), 'fold');
+  // All-in, or called by someone who is while the board is dealt out: nothing to fold.
+  assert.equal(at('flop', 'allin', 0), 'stay');
+  assert.equal(at('turn', 'allin', -1), 'stay');
+  assert.equal(at('turn', 'active', -1), 'stay');
+  assert.equal(cardsOnLeaving(null), null);
+  assert.equal(cardsOnLeaving({ stage: 'flop', turn: 0, you: -1, seats: [{ status: 'active' }] }), null);
+  for (const lang of LANGUAGES) for (const cards of ['fold', 'stay']) assert.notEqual(translate(lang, 'confirm.leave.' + cards), 'confirm.leave.' + cards);
+});
+
+test('a table is known again by its number and when it was opened', () => {
+  const main = { id: 1, opened: 100 }, mine = { id: 2, opened: 105 }, theirs = { id: 3, opened: 110 };
+  let secrets = withSecret({}, [main], { table: 2, opened: 105, key: 'a' });
+  assert.deepEqual(secrets, { [tableKey(2, 105)]: 'a' });
+  assert.equal(secrets[tableKey(theirs.id, theirs.opened)], undefined);
+  // A second one of ours; the first is still on the list.
+  secrets = withSecret(secrets, [main, mine, theirs], { table: 4, opened: 120, key: 'b' });
+  assert.deepEqual(secrets, { [tableKey(2, 105)]: 'a', [tableKey(4, 120)]: 'b' });
+  // The server started again: table 2 is somebody else's now, and what we kept is of no use.
+  secrets = withSecret(secrets, [{ id: 1, opened: 500 }, { id: 2, opened: 505 }], { table: 3, opened: 510, key: 'c' });
+  assert.deepEqual(secrets, { [tableKey(3, 510)]: 'c' });
 });
 
 test('the last move of each player is that of the round now running', () => {
@@ -383,7 +413,7 @@ test('hand names and errors', () => {
   assert.equal(errorText('en', { message: 'something else' }), 'something else');
   assert.equal(errorText('zh', { code: 'not_alone', message: 'x' }), '只有桌上除了你都是机器人时才能这样做。');
   assert.equal(errorText('zh', { code: 'password_wait', message: 'x' }), '密码错太多次了，过一分钟再试。');
-  assert.equal(errorText('zh', { code: 'too_many_tables', message: 'x' }), '你开的桌已经够多了。没有人的桌过一会儿会自动关掉。');
+  assert.equal(errorText('zh', { code: 'too_many_tables', message: 'x' }), '你开的桌已经够多了。在列表里删掉一张自己开的，或者等一等：没有人的桌过一会儿会自动关掉。');
 });
 
 test('leaving, removal and votes are worded', () => {
@@ -398,6 +428,9 @@ test('leaving, removal and votes are worded', () => {
   assert.deepEqual(eventPieces('zh', { kind: 'vote_started', vote: 'new', name: 'Ann', seconds: 60 }),
                    ['Ann 提议重新开始：桌上所有人需在 60 秒内同意']);
   assert.equal(errorText('zh', { code: 'vote_open', message: 'x' }), '已经有一个投票在进行，请先表态。');
+  assert.equal(errorText('zh', { code: 'not_yours', message: 'x' }), '只有开这张桌的人才能删除它。');
+  assert.match(translate('zh', 'confirm.delete.many', { name: '周五', n: 3 }), /^删除“周五”？现在有 3 个人/);
+  assert.match(translate('en', 'confirm.delete.one', { name: 'Friday', n: 1 }), /^Close “Friday”\? 1 person is at it/);
 });
 
 test('the host, coming back and buying in again are worded', () => {

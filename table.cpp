@@ -10,22 +10,12 @@
 #include "hand_evaluator.h"
 #include "pot_calculator.h"
 #include "text.h"
+#include "token.h"
 #include <numeric>
 
 static int64_t steady_ms(){
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
-// 128 random bits as hex. Proves a reconnecting client is the original player.
-static std::string make_token(){
-  static const char digits[] = "0123456789abcdef";
-  std::random_device rd;
-  std::string token;
-  for(int i = 0; i < 32; i++){
-    token += digits[rd() % 16];
-  }
-  return token;
 }
 
 static std::string utc_now(){
@@ -211,16 +201,17 @@ void table::handle_join(int client, const json& msg){
     return;
   }
 
-  // Same name as a disconnected player: take that seat (and its chips) back,
-  // but only with the token that player was given, so nobody else can.
+  // Same name as a disconnected player, or one who left during this hand: take
+  // that seat (and its chips) back, but only with the token that player was
+  // given, so nobody else can.
   for(size_t i = 0; i < seats.size(); i++){
     if(seats[i]->name == name){
-      if(seats[i]->leaving){
+      std::string token = msg.contains("token") && msg["token"].is_string() ? msg["token"].get<std::string>() : "";
+      if(seats[i]->leaving && token != seats[i]->token){
         send_error(client, "\"" + name + "\" has just left; the seat is free once this hand is over",
                    "name_leaving");
         return;
       }
-      std::string token = msg.contains("token") && msg["token"].is_string() ? msg["token"].get<std::string>() : "";
       if(seats[i]->connected && token != seats[i]->token){
         send_error(client, "name \"" + name + "\" is taken", "name_taken");
         return;
@@ -243,7 +234,14 @@ void table::handle_join(int client, const json& msg){
         send(old, {{"type", "left"}, {"reason", "replaced"}});
       }
       welcome(client, (int)i, name, token);
-      event(name + " reconnected", {{"kind", "reconnected"}, {"name", name}});
+      if(seats[i]->leaving && !seats[i]->in_hand){
+        event(name + " is back with " + std::to_string(seats[i]->stack) + " chips (plays from the next hand)",
+              {{"kind", "returned"}, {"name", name}, {"amount", seats[i]->stack}, {"next_hand", true}});
+      }
+      else{
+        event(name + " reconnected", {{"kind", "reconnected"}, {"name", name}});
+      }
+      seats[i]->leaving = false;
       broadcast_state();
       return;
     }
