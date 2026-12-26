@@ -245,9 +245,9 @@ function onMessage(m) {
     remember(sessionStorage, 'th.table', String(S.wantTable));
     remember(sessionStorage, 'th.pw', S.wantPassword);
     for (const id of ['create', 'password']) if ($(id).open) $(id).close();
-    renderScreen();
   }
   else if (m.type === 'state') {
+    const first = !S.state;      // since we sat down
     S.state = m;
     S.turnEndsAt = m.turn_time_left == null ? 0 : Date.now() + m.turn_time_left * 1000;
     S.nextHandAt = m.next_hand_in == null ? 0 : Date.now() + m.next_hand_in * 1000;
@@ -260,7 +260,11 @@ function onMessage(m) {
       const sizes = raiseSizes(m);
       S.raiseTo = sizes ? sizes.min : null;
     }
-    renderGame();
+    if (first) {
+      renderScreen();
+      showSide(S.side);          // filled out of sight: now it can go to its last line
+    }
+    else renderGame();
     // The moment the game ends, show how it went.
     if (m.game_over && !S.wasOver) showStandings();
     if (!m.game_over && $('standings').open) $('standings').close();
@@ -398,22 +402,25 @@ function renderStatic() {
   renderConnection();
 }
 
+// A table comes on screen with its first state, not with "welcome": between the
+// two there would only be the table we were at before.
 function renderScreen() {
-  $('join').hidden = S.joined;
-  $('game').hidden = !S.joined;
+  const seated = Boolean(S.joined && S.state);
+  $('join').hidden = seated;
+  $('game').hidden = !seated;
   // At a table the page is one screen that does not scroll.
-  document.body.classList.toggle('seated', S.joined);
+  document.body.classList.toggle('seated', seated);
   // The logo leads back from a table; in the lobby it is only a picture.
-  $('home').disabled = !S.joined;
-  $('home').setAttribute('aria-hidden', String(!S.joined));
-  label('home', S.joined ? t('home') : '');
-  for (const id of ['side-open', 'more', 'table-menu', 'blinds']) $(id).hidden = !S.joined || (id !== 'side-open' && !S.state);
-  if (!S.joined) {
+  $('home').disabled = !seated;
+  $('home').setAttribute('aria-hidden', String(!seated));
+  label('home', seated ? t('home') : '');
+  for (const id of ['side-open', 'more', 'table-menu', 'blinds']) $(id).hidden = !seated;
+  if (!seated) {
     $('vote').hidden = true;
     document.title = t('title');
   }
   $('join-error').textContent = !S.joinError ? '' : S.joinError.text || errorText(S.lang, S.joinError);
-  if (S.joined) renderGame();
+  if (seated) renderGame();
   else renderLobby();
 }
 
@@ -624,7 +631,6 @@ function renderGame() {
     label('table-menu', t('table.menu', { n: tableNumber(st.table.id), name: tableName(st.table.id, st.table.name) }));
   }
   $('table-menu').hidden = !st.table;
-  $('blinds').hidden = $('more').hidden = false;
   $('blinds').title = t('blinds.label', { sb: st.blinds[0], bb: st.blinds[1] });
   $('blinds-words').textContent = `${st.blinds[0]} / ${st.blinds[1]}`;
   $('present-words').textContent = t('present', { n: st.seats.filter((s) => !['disconnected', 'left'].includes(s.status)).length });
