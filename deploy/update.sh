@@ -15,6 +15,8 @@ rm -rf /opt/thserver/web
 cp -r web /opt/thserver/web
 install -m 755 deploy/thctl /usr/local/bin/thctl
 install -m 644 deploy/thserver.service /etc/systemd/system/thserver.service
+# Automatic system updates wait until nobody is playing before they restart it.
+install -D -m 755 deploy/needrestart-hook /etc/needrestart/restart.d/thserver.service
 systemctl daemon-reload
 systemctl restart thserver
 sleep 1

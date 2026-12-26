@@ -58,6 +58,11 @@ class lobby: public observer{
     bool kick(const std::string& name, int table_id, std::string& error);
     bool close(int table_id, std::string& error);
 
+    // Nobody has a seat or chips anywhere, so ending the server takes nothing
+    // from anyone: it has just started, or every table that was opened has
+    // closed and the main one has started afresh.
+    bool unused() const;
+
     // Tests.
     int table_count() const { return (int)tables.size(); }
     table* find(int id);

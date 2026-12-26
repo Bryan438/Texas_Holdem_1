@@ -73,6 +73,7 @@ players          who is seated at each table: chips, person or bot, here / disco
 kick NAME        remove someone from their table (a running hand is folded for them);
 kick NAME 3      ...at table 3, when the name sits at more than one table
 close 3          close table 3 (not the main one): everyone there goes back to the lobby
+stop-when-empty  end the server as soon as nobody has a seat or chips at any table
 help
 ```
 A server started without a terminal (input from `/dev/null`) simply has no console.
@@ -798,7 +799,7 @@ Tests have no external dependencies (`tests/test_framework.h`). They cover:
   coming back to a seat after a dropped connection, the host's kick sending to the lobby,
   empty tables closing after 10 minutes but never the main one, which starts afresh after an
   hour with nothing connected, the console's kick by name
-  and table, hands saved with their table
+  and table, no stop while anyone has a seat or chips, hands saved with their table
 - bots added from the page: names, styles, the move delay, 25 whole hands that add up, seats
   for the next hand, a full table, removal only between hands and only of those bots, the
   button passed on, no play once every person has left

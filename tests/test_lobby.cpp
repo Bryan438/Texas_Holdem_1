@@ -455,6 +455,38 @@ TEST(the_main_table_starts_afresh_after_an_hour_with_nobody_connected){
   CHECK_EQ(h.last(2, "state")["standings"].size(), 1);
 }
 
+// What "stop-when-empty" on the console waits for.
+TEST(the_server_may_stop_once_nobody_has_a_seat_or_chips){
+  hall h;
+  h.now = 1000;
+  h.connect(1);
+  h.l.tick();
+  CHECK(h.l.unused());                             // someone is looking at the list
+  h.join(1, "Ann", lobby::MAIN);
+  h.l.tick();
+  CHECK(!h.l.unused());
+  h.l.on_disconnect(1);
+  h.l.tick();
+  h.now += 600 * 1000;
+  h.l.tick();
+  CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 0);
+  CHECK(!h.l.unused());                            // her seat is free, her chips are kept
+  h.now += 3000 * 1000;
+  h.l.tick();
+  CHECK(h.l.unused());                             // the table has started afresh
+
+  h.connect(2);
+  int id = h.create(2);
+  CHECK(!h.l.unused());                            // Bob is about to sit down
+  h.join(2, "Bob", id);
+  h.send(2, {{"type", "leave"}});
+  h.l.tick();
+  CHECK(!h.l.unused());
+  h.now += 600 * 1000;
+  h.l.tick();
+  CHECK(h.l.unused());                             // his table has closed
+}
+
 TEST(the_main_table_is_kept_while_anything_is_connected_to_it){
   hall h;
   h.connect(1);

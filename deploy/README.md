@@ -31,7 +31,7 @@ bash setup.sh poker.example.com     # or: bash setup.sh   (no domain)
 - creates a `poker` user with no login;
 - clones this repository into `/opt/thserver/src`, builds `thserver`, and installs it with
   the web page into `/opt/thserver`;
-- installs the `thserver` service (systemd: starts at boot, restarts if it crashes);
+- installs the `thserver` service (systemd: starts at boot, and again whenever it ends);
 - writes `/etc/caddy/Caddyfile`;
 - opens only SSH, 80 and 443 in the firewall.
 
@@ -46,8 +46,22 @@ sudo thctl players                   # who sits where
 sudo thctl kick Ann 3                # remove Ann from table 3
 sudo journalctl -u thserver -f       # follow the log
 sudo systemctl restart thserver      # restart (everyone reconnects; games start over)
+sudo thctl stop-when-empty           # restart as soon as that costs nobody anything
 sudo /opt/thserver/src/deploy/update.sh   # install the latest main and restart
 ```
+
+## System updates
+
+Ubuntu installs security updates by itself, once a day between 06:00 and 07:00 UTC. When one
+replaces a library that thserver uses, the server has to restart to use the new one. That
+would end every game, so `update.sh` puts a file in `/etc/needrestart/restart.d` that makes
+it wait until nobody has a seat or chips at any table: ten minutes after everybody has left
+a table that was opened from the lobby, an hour after for the main table, which keeps the
+chips of people who may come back that long. A page that stays open at a table holds the
+restart up.
+
+Caddy may be restarted at once. The pages then reconnect by themselves, and every seat is
+kept.
 
 ## What protects it
 

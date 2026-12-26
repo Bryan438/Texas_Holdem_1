@@ -1,0 +1,8 @@
+#!/bin/bash
+# Installed as /etc/needrestart/restart.d/thserver.service.
+# Ubuntu installs security updates by itself every day. When one replaces a library
+# that a service uses, needrestart restarts that service at once, which would end
+# every game here. For thserver it runs this file instead: the server stops as soon
+# as nobody has a seat or chips at any table, and systemd starts it again with the
+# new library.
+timeout 30 /usr/local/bin/thctl stop-when-empty || true

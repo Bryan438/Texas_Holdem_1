@@ -1,5 +1,6 @@
 #include <cerrno>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -60,7 +61,12 @@ static const char* console_help =
   "                    running); TABLE only when the name is at more than one table\n"
   "  close TABLE       close a table (not the main one): everyone there goes back\n"
   "                    to the lobby\n"
-  "  help        this list\n";
+  "  stop-when-empty   end the server as soon as nobody has a seat or chips at any\n"
+  "                    table (a service manager like systemd then starts it again)\n"
+  "  help              this list\n";
+
+// Asked for on the console. Only touched under the transport's lock.
+static bool stop_when_empty = false;
 
 // What the person running the server types. Runs until the input ends, so a
 // server started with no terminal (input from /dev/null) simply has no console.
@@ -124,6 +130,10 @@ static void console_lines(transport* tp, lobby* game, std::istream& input){
       if(!done){
         printf("%s\n", error.c_str());
       }
+    }
+    else if(word == "stop-when-empty"){
+      tp->run_locked([]{ stop_when_empty = true; });
+      printf("The server stops as soon as nobody has a seat or chips at any table\n");
     }
     else{
       printf("%s", console_help);
@@ -312,6 +322,14 @@ int main(int argc, char* argv[]){
   // Turn time limit and next-hand countdown. Same lock as message handling.
   while(true){
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    tp->run_locked([&]{ game.tick(); });
+    tp->run_locked([&]{
+      game.tick();
+      // Still under the lock: nobody can sit down between this look and the end.
+      if(stop_when_empty && game.unused()){
+        printf("Nobody is at a table: the server stops, as asked\n");
+        fflush(stdout);
+        _exit(0);
+      }
+    });
   }
 }
