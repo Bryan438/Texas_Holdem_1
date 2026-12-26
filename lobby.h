@@ -27,7 +27,11 @@ struct lobby_limits{
 //   {"type":"list_tables"}
 //   {"type":"create_table","name":"Friday","blinds":[2,5],"chips":500,"password":"..."}
 //       blinds one of 1/2, 2/5, 5/10; chips 20 to 500 big blinds (default 100);
-//       password optional (a private table). Answer: {"type":"table_created","table":3}
+//       password optional (a private table).
+//       Answer: {"type":"table_created","table":3,"opened":1798261320,"key":"..."}
+//       "key" is a secret: whoever has it may close the table from the lobby.
+//       Numbers count from 1 again when the server starts again, so "opened" (when
+//       it was, in seconds since 1970) is needed to know the table in a later list
 //   {"type":"join","table":3,"name":"Ann","password":"...","token":"..."}
 //       without "table": the main table, so older clients and thbot still work;
 //       a seat's own name and token need no password
@@ -35,6 +39,8 @@ struct lobby_limits{
 //       one): everyone there gets {"type":"left","reason":"closed","by":"Ann"}
 //       ("by" is left out when the server closed it)
 //       and is back in the lobby; a hand being played is dropped
+//   {"type":"close_table","table":3,"key":"..."}   the same, by whoever opened the
+//       table and from anywhere, whether or not they sit there or are its host
 // Server -> client: {"type":"lobby","tables":[...],"max_tables":20,"can_create":true},
 // sent on connecting, on getting up from a table, and whenever the list changes.
 class lobby: public observer{
@@ -74,6 +80,10 @@ class lobby: public observer{
       int id = 0;
       std::string password;           // "" = anyone may sit down
       std::string opened_by;          // the visitor who did ("" = the server)
+      int64_t opened_at = 0;          // when (seconds since 1970)
+      std::string key;                // closes it, whoever sends it ("" = nobody may)
+      int opener = -1;                // the connection that opened it, as long as it lasts,
+      std::string opener_name;        // and the name it first sat down there with
       bool permanent = false;
       int64_t empty_since = 0;        // nobody here since (lobby clock), 0 = someone is
       std::unique_ptr<table> game;
@@ -98,6 +108,7 @@ class lobby: public observer{
     void close_table(int id, const std::string& by = "", const std::string& why = "nobody was at it");
     void renew(entry& e);
     void handle_close(int client, int id);
+    void handle_close_by_key(int client, const json& msg);
     void handle_create(int client, const json& msg);
     void handle_join(int client, const json& msg);
     std::string visitor(int client) const;

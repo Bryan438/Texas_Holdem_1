@@ -5,7 +5,7 @@
 
 import { cardParts, seatPlaces, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
          boardOn, formatChips, money, signedMoney, tableNumber, formatSeconds, timeOfDay, toCall, connectionCheck, lastMoves,
-         seatLine, isOut, namedAfter, screenStaysOn } from './logic.js';
+         seatLine, isOut, namedAfter, screenStaysOn, cardsOnLeaving, tableKey, withSecret } from './logic.js';
 import { translate, hasString, handName, eventPieces, errorText } from './i18n.js';
 import { portrait, FACES } from './avatar.js';
 
@@ -19,9 +19,9 @@ function remember(storage, key, value) {
   try { storage.setItem(key, value); } catch { /* play on without it */ }
 }
 
-// The log and the last hand survive a reload of the tab, like the seat does.
-function recalled(key, fallback) {
-  try { return JSON.parse(remembered(sessionStorage, key)) || fallback; } catch { return fallback; }
+// ...and what was stored there as JSON, if it is there and in order.
+function recalled(storage, key, fallback) {
+  try { return JSON.parse(remembered(storage, key)) || fallback; } catch { return fallback; }
 }
 
 const S = {
@@ -40,8 +40,9 @@ const S = {
   lobby: null,                 // the last list of tables
   joinError: null,
   state: null,
-  log: remembered(sessionStorage, 'th.name') ? recalled('th.log', []) : [],
-  summary: remembered(sessionStorage, 'th.name') ? recalled('th.summary', null) : null,
+  // The log and the last hand survive a reload of the tab, like the seat does.
+  log: remembered(sessionStorage, 'th.name') ? recalled(sessionStorage, 'th.log', []) : [],
+  summary: remembered(sessionStorage, 'th.name') ? recalled(sessionStorage, 'th.summary', null) : null,
   wasOver: false,
   raiseTo: null,
   decision: '',
@@ -209,6 +210,11 @@ function send(message) {
 // A seat's token is per table: the same name can sit at another table.
 const tokenKey = (table, name) => `th.token.${location.host}.${table}.${name}`;
 
+// The secrets of the tables opened from this browser (see withSecret). They are
+// looked up each time: another tab may have opened one.
+const SECRETS = `th.tables.${location.host}`;
+const tableSecrets = () => recalled(localStorage, SECRETS, {});
+
 function sendJoin() {
   const message = { type: 'join', name: S.wantName, table: S.wantTable, face: S.myFace };
   const token = remembered(localStorage, tokenKey(S.wantTable, S.wantName));
@@ -302,6 +308,7 @@ function onMessage(m) {
     S.unread = 0;
     S.bubbles.clear();
     closeSheet();
+    closeMenu();
     S.wasOver = false;
     S.joinError = m.reason === 'replaced' ? { text: t('left.replaced') }
                 : m.reason === 'closed' ? (m.by === S.wantName ? null   // we closed it ourselves
@@ -318,12 +325,17 @@ function onMessage(m) {
     if (!S.joined && news) renderLobby();
   }
   else if (m.type === 'table_created') {
+    if (m.key) remember(localStorage, SECRETS, JSON.stringify(withSecret(tableSecrets(), (S.lobby && S.lobby.tables) || [], m)));
     // We asked for it: sit down there, as its host.
     if (S.creating) {
       const password = S.creating.password;
       S.creating = null;
       sitAt(m.table, password);
     }
+  }
+  else if (m.type === 'error' && m.code === (S.joined ? 'already_seated' : 'join_first')) {
+    // The logo or "Sit down" pressed twice, or a button just as we got up: the
+    // second time came too late, and there is nothing to say about it.
   }
   else if (m.type === 'error') {
     if (!S.joined || S.rejoining) {
@@ -391,6 +403,10 @@ function renderScreen() {
   $('game').hidden = !S.joined;
   // At a table the page is one screen that does not scroll.
   document.body.classList.toggle('seated', S.joined);
+  // The logo leads back from a table; in the lobby it is only a picture.
+  $('home').disabled = !S.joined;
+  $('home').setAttribute('aria-hidden', String(!S.joined));
+  label('home', S.joined ? t('home') : '');
   for (const id of ['side-open', 'more', 'table-menu', 'blinds']) $(id).hidden = !S.joined || (id !== 'side-open' && !S.state);
   if (!S.joined) {
     $('vote').hidden = true;
@@ -408,6 +424,8 @@ const tableName = (id, name) => (id === 1 && name === 'Main table' ? t('table.ma
 
 function renderLobby() {
   const tables = (S.lobby && S.lobby.tables) || [];
+  const secrets = tableSecrets(), mine = (tb) => Boolean(secrets[tableKey(tb.id, tb.opened)]);
+  const some = tables.some(mine);
   if (tables.length === 0) {
     fill($('tables'), el('li', { class: 'hint' }, t('lobby.empty')));
   }
@@ -424,10 +442,20 @@ function renderLobby() {
           t('table.chips', { n: formatChips(tb.chips) }),
           t('table.people' + (tb.bots > 1 ? '.bots' : tb.bots > 0 ? '.bot' : ''), { n: tb.people, bots: tb.bots, max: tb.max }),
           tb.host ? t('table.host', { name: tb.host }) : null,
-        ].filter(Boolean).map((words, i) => [i > 0 ? ' · ' : null, el('span', {}, words)]).flat())),
+        ].filter(Boolean).map((words, i, all) => [i > 0 ? ' ' : null, el('span', {}, words + (i < all.length - 1 ? '\u00a0·' : ''))]).flat())),
       el('button', { class: 'primary', type: 'button', disabled: tb.seats >= tb.max,
-                     onclick: () => enterTable(tb) }, t('table.enter')))));
+                     onclick: () => enterTable(tb) }, t('table.enter')),
+      // Behind a table opened from here, what can be done with it. The others
+      // keep the place free, so that the buttons stand in line.
+      mine(tb) ? el('button', { class: 'tool', type: 'button', 'data-table': tableKey(tb.id, tb.opened), 'aria-haspopup': 'menu',
+                                'aria-label': t('options.label', { name: tb.name }), title: t('options.label', { name: tb.name }),
+                                onclick: toggles((button) => openTableOptions(tb, button)) }, pic('i-more'))
+        : some && el('span', { class: 'tool' }))));
   }
+  // Those are new rows: an open menu goes to the new one of its table, or goes away with it.
+  const menu = $('menu'), row = menu && [...$('tables').querySelectorAll('[data-table]')].find((b) => b.dataset.table === menu.openedBy.dataset.table);
+  if (row) placeMenu(menu, row);
+  else if (menu) closeMenu();
   $('create-open').disabled = Boolean(S.lobby && !S.lobby.can_create);
   renderMyFace();
 }
@@ -456,6 +484,19 @@ function showFaces() {
   box.showModal();
   const mine = box.querySelector('[aria-pressed="true"]');
   if (mine) mine.focus();
+}
+
+// Closing a table from the list. Whoever opened it may do that at any time, so
+// they are told who is at it; what is on the list may have changed meanwhile.
+function openTableOptions(tb, anchor) {
+  const key = tableKey(tb.id, tb.opened);
+  const ask = () => {
+    const now = S.lobby.tables.find((other) => tableKey(other.id, other.opened) === key);
+    if (!now) return;
+    confirmThen(t('confirm.delete' + (now.people > 1 ? '.many' : now.people > 0 ? '.one' : ''), { name: now.name, n: now.people }),
+                t('manage.close'), () => send({ type: 'close_table', table: now.id, key: tableSecrets()[key] }), true, t('confirm.no'));
+  };
+  showMenu(t('options.label', { name: tb.name }), anchor, menuItem(t('manage.close'), ask, true));
 }
 
 // The name in the box, remembered; null (and a word why) when it is empty.
@@ -631,8 +672,8 @@ function renderSeats(st) {
     const remove = !hosting ? null
       : seat.bot ? el('button', { class: 'remove', type: 'button', title: t('kick.label', { name: seat.name }),
                                   'aria-label': t('kick.label', { name: seat.name }), onclick: kick }, pic('i-close'))
-      : el('button', { class: 'remove more', type: 'button', title: t('seat.menu', { name: seat.name }),
-                       'aria-label': t('seat.menu', { name: seat.name }), 'aria-haspopup': 'menu',
+      : el('button', { class: 'remove more', type: 'button', title: t('options.label', { name: seat.name }),
+                       'aria-label': t('options.label', { name: seat.name }), 'aria-haspopup': 'menu',
                        onclick: toggles((button) => openSeatMenu(seat.name, button)) }, pic('i-more'));
     const marks = [
       st.host === seat.seat && el('i', { class: 'mark', title: t('badge.host.label') }, pic('i-star')),
@@ -1226,7 +1267,7 @@ function openSeatMenu(name, anchor) {
   const item = (words, run, danger) => menuItem(words, () => { const now = find(); if (now) run(now); }, danger);
   const kick = (now) => confirmThen(t('confirm.kick', { name }), t('kick.label', { name }),
                                     () => { const still = find(); if (still) send({ type: 'kick', seat: still.seat }); });
-  showMenu(t('seat.menu', { name }), anchor,
+  showMenu(t('options.label', { name }), anchor,
     item(t(seat.muted ? 'menu.unmute' : 'menu.mute'), (now) => send({ type: 'mute', seat: now.seat, muted: !now.muted })),
     item(t('menu.remove'), kick, true));
 }
@@ -1245,14 +1286,20 @@ function openGameMenu(anchor) {
     // Between hands of a finished game nothing is lost by starting over: no need to ask.
     menuItem(t('manage.new'), () => (S.state && S.state.game_over ? send({ type: 'new_game' })
       : confirmThen(t(together ? 'confirm.new.vote' : 'confirm.new'), t('manage.new'), () => send({ type: 'new_game' })))),
-    menuItem(t('manage.leave'), askToLeave, true),
+    menuItem(t('manage.leave'), leaveTable, true),
     // The host may close a table of their own; the main table always stays.
     st.host === st.you && st.table && st.table.id !== 1 ? menuItem(t('manage.close'), () => confirmThen(
       t('confirm.close', { name: tableName(st.table.id, st.table.name) }), t('manage.close'), () => send({ type: 'close_table' }), true), true) : null);
 }
 
-function askToLeave() {
-  confirmThen(t('confirm.leave'), t('manage.leave'), () => send({ type: 'leave' }));
+// Back to the lobby: at once, unless you still have cards in play. Without a
+// connection there is nobody to tell; the server keeps the seat for a while,
+// as for anyone whose connection is gone.
+function leaveTable() {
+  const leave = () => (S.online ? send({ type: 'leave' }) : onMessage({ type: 'left', reason: 'left' }));
+  const cards = cardsOnLeaving(S.state);
+  if (cards) confirmThen(t('confirm.leave.' + cards), t('manage.leave'), leave);
+  else leave();
 }
 
 // The table's number in the bar: which table this is, and the way to the others.
@@ -1266,7 +1313,7 @@ function openTableMenu(anchor) {
        st.starting_chips ? t('table.about.chips', { n: money(st.starting_chips) }) : null,
        host ? t('table.about.host', { name: host.name }) : null].filter(Boolean).join(' · ')),
     S.summary ? menuItem(t('summary.button'), openSummary) : null,
-    menuItem(t('table.other'), askToLeave));
+    menuItem(t('table.other'), leaveTable));
 }
 
 // A small menu by the button that opened it, below it if there is room. Pressed
@@ -1274,14 +1321,20 @@ function openTableMenu(anchor) {
 function showMenu(name, anchor, ...items) {
   closeMenu();
   const menu = el('div', { id: 'menu', class: 'menu', role: 'menu', 'aria-label': name }, ...items);
-  menu.openedBy = anchor;
   document.body.append(menu);
+  placeMenu(menu, anchor);
+  menu.querySelector('button').focus();
+}
+
+function placeMenu(menu, anchor) {
+  menu.openedBy = anchor;
   const at = anchor.getBoundingClientRect();
-  const left = Math.min(at.left, window.innerWidth - menu.offsetWidth - 8);
+  // In line with the side of the button that is nearer to the edge of the window
+  const left = Math.min(at.left + at.right > window.innerWidth ? at.right - menu.offsetWidth : at.left,
+                        window.innerWidth - menu.offsetWidth - 8);
   const below = at.bottom + 6 + menu.offsetHeight < window.innerHeight;
   menu.style.left = Math.max(8, left) + 'px';
   menu.style.top = Math.max(8, below ? at.bottom + 6 : at.top - 6 - menu.offsetHeight) + 'px';
-  menu.querySelector('button').focus();
 }
 
 function closeMenu() {
@@ -1308,6 +1361,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { closeMenu(); closeSheet(); }
 });
 window.addEventListener('resize', closeMenu);
+$('join').addEventListener('scroll', closeMenu);     // its row moves away
 // Turned from a phone layout to a wide one (or back): the panel is a column or a sheet.
 compact.addEventListener('change', () => {
   if (!compact.matches) closeSheet();
@@ -1317,6 +1371,7 @@ compact.addEventListener('change', () => {
 
 $('side-open').addEventListener('click', () => (S.sheet ? closeSheet() : openSheet('chat')));
 $('side-close').addEventListener('click', closeSheet);
+$('home').addEventListener('click', leaveTable);
 $('more').addEventListener('click', toggles(openGameMenu));
 $('table-menu').addEventListener('click', toggles(openTableMenu));
 $('tab-log').addEventListener('click', () => showSide('log'));

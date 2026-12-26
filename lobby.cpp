@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <vector>
 #include "lobby.h"
 #include "text.h"
+#include "token.h"
 
 static int64_t steady_ms(){
   using namespace std::chrono;
@@ -40,6 +42,7 @@ int lobby::open_table(const std::string& name, int small_blind, int big_blind, i
   e.id = id;
   e.password = password;
   e.permanent = permanent;
+  e.opened_at = (int64_t)std::time(nullptr);
   e.game.reset(new table(out, c, now_ms));
   e.shown = describe(e);
   return id;
@@ -74,6 +77,11 @@ void lobby::on_message(int client, const std::string& line){
   std::string type = msg["type"].get<std::string>();
   if(type == "list_tables"){
     send(client, lobby_message());
+    return;
+  }
+  // A table named is the one that is meant, wherever they sit themselves.
+  if(type == "close_table" && msg.contains("table")){
+    handle_close_by_key(client, msg);
     return;
   }
 
@@ -112,6 +120,9 @@ void lobby::on_disconnect(int client){
       if(e.opened_by == connection_name(client)) e.opened_by.clear();
     }
     wrong_passwords.erase(connection_name(client));
+  }
+  for(auto& [id, e] : tables){
+    if(e.opener == client) e.opener = -1;
   }
   int at = table_of(client);
   if(at < 0){
@@ -192,10 +203,13 @@ void lobby::handle_create(int client, const json& msg){
   }
 
   int id = open_table(name, small_blind, big_blind, chips, password, false);
-  tables[id].opened_by = who;
+  entry& e = tables[id];
+  e.opened_by = who;
+  e.opener = client;
+  e.key = make_token();
   if(base.log_events) printf("[lobby] table %d \"%s\" opened (blinds %d/%d, %d chips%s)\n", id, name.c_str(),
          small_blind, big_blind, chips, password.empty() ? "" : ", private");
-  send(client, {{"type", "table_created"}, {"table", id}});
+  send(client, {{"type", "table_created"}, {"table", id}, {"opened", e.opened_at}, {"key", e.key}});
   broadcast_lobby();
 }
 
@@ -249,6 +263,10 @@ void lobby::handle_join(int client, const json& msg){
   }
   seated_at[client] = id;
   e.game->on_message(client, join.dump());
+  int seat = e.game->seat_of(client);
+  if(client == e.opener && seat >= 0 && e.opener_name.empty()){
+    e.opener_name = e.game->seat(seat).name;
+  }
   sync(id);   // a join the table refused (name taken, full) leaves them in the lobby
 }
 
@@ -353,6 +371,27 @@ void lobby::handle_close(int client, int id){
   }
 }
 
+// Whoever opened a table may close it later too, when they have got up and
+// somebody else is the host, or nobody. The key shows that it is them.
+void lobby::handle_close_by_key(int client, const json& msg){
+  auto it = msg["table"].is_number_integer() ? tables.find(msg["table"].get<int>()) : tables.end();
+  if(it == tables.end()){
+    send_error(client, "there is no such table (it may have closed)", "no_table");
+    return;
+  }
+  const entry& e = it->second;
+  if(e.permanent){
+    send_error(client, "the main table stays open", "main_table");
+  }
+  else if(e.key.empty() || !msg.contains("key") || msg["key"] != e.key){
+    send_error(client, "only whoever opened this table can close it from the lobby", "not_yours");
+  }
+  else{
+    std::string by = e.opener_name;      // the entry is gone before this is said
+    close_table(e.id, by, "by whoever opened it" + (by.empty() ? "" : ", " + by));
+  }
+}
+
 void lobby::close_table(int id, const std::string& by, const std::string& why){
   entry& e = tables[id];
   if(base.log_events){
@@ -398,7 +437,7 @@ json lobby::describe(const entry& e) const{
   return {{"id", e.id}, {"name", c.table_name}, {"private", !e.password.empty()},
           {"main", e.permanent}, {"blinds", {c.small_blind, c.big_blind}}, {"chips", c.starting_stack},
           {"seats", t.seat_count()}, {"people", t.people_seated()}, {"bots", t.bots_seated()}, {"max", MAX_PLAYERS},
-          {"playing", t.get_stage() != WAITING}, {"host", t.host_name()}};
+          {"playing", t.get_stage() != WAITING}, {"host", t.host_name()}, {"opened", e.opened_at}};
 }
 
 json lobby::lobby_message() const{

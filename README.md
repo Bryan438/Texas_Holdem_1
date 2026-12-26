@@ -96,9 +96,14 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   table with nobody at it closes after 10 minutes. The main table never does; once nothing has
   been connected to it for an hour it starts afresh: no names, chips, bots or chat left from
   before.
-- You sit at one table at a time. **Leave** brings you back to the lobby; your chips at that
-  table are kept for you as usual. A reload sits you down at the same table again.
-
+- You sit at one table at a time. The logo at the top left, or **Leave**, brings you back to
+  the lobby: at once, or, while you hold cards that are still in play, after a question. Your
+  chips at that table are kept for you as usual. A reload sits you down at the same table again.
+- **Closing your own table**: behind a table that was opened from this browser the lobby shows
+  •••, and there **Close table**, after a question that says how many people are at it. They go
+  back to the lobby, and that game is over. The browser that opened the table may do this at any
+  time, also when somebody else has become its host; everybody else sees no dots. The host at the
+  table finds the same under the gear.
 - The page shows the table from your seat: a black table on light grey, with the board, the pot
   and your cards, above it a bar with the table's number and the blinds, below it your buttons,
   and at the side the chat and the hand log (on a phone they slide up from the bottom). Each
@@ -153,7 +158,8 @@ the server itself: there is nothing else to start. (Bots in another terminal,
   once every connected person agrees within 60 seconds. One "no", or the time running out,
   drops it. People who leave or are disconnected do not hold a vote up.
 - **Leave** gets up from the table: a hand you are in is folded (all-in, you stay in for
-  the showdown) and the seat goes once the hand is over. The chips are kept for this game:
+  the showdown) and the seat goes once the hand is over; until then you can sit down on it
+  again. The chips are kept for this game:
   sitting down again with the same name from the same browser brings them back, and nobody
   else can take that name. The results count people who left, with what they took.
 - **Buy in again**: a player out of chips gets the button. It adds the starting chips and
@@ -180,20 +186,26 @@ Lobby (client -> server)
 {"type":"list_tables"}
 {"type":"create_table","name":"Friday","blinds":[2,5],"chips":500,"password":"..."}
     // blinds 1/2, 2/5 or 5/10; chips 20-500 big blinds (default 100); password optional
-    // answer: {"type":"table_created","table":3}; then join it
+    // answer: {"type":"table_created","table":3,"opened":1798261320,"key":"..."}; then join it
 {"type":"join","table":3,"name":"Bryan","password":"..."}   // sit down at table 3
 {"type":"close_table"}   // the host closes the table they sit at (not the main one)
+{"type":"close_table","table":3,"key":"..."}   // whoever opened table 3 closes it, from anywhere
 ```
 `join` without `table` sits at the main table (table 1), so clients written before the lobby,
 and `thbot`, work unchanged. The name and token of a seat (or of chips kept) at a private table
 open it without the password. Names of players and tables have 1 to 24 characters, of any
-language. Server -> client: `{"type":"lobby","tables":[{"id","name","main",
-"private","blinds","chips","seats","people","bots","max","playing","host"}],"max_tables","can_create"}`,
+language. The `key` of a table is a secret told only to whoever opened it. The numbers of the
+tables start again whenever the server does, so a client that keeps a key should keep `opened`
+(when the table was opened, in seconds since 1970) with it: only a table in the list with the same
+number and the same `opened` is the one the key belongs to. Server -> client:
+`{"type":"lobby","tables":[{"id","name","main","private","blinds","chips","seats","people","bots",
+"max","playing","host","opened"}],"max_tables","can_create"}`,
 on connecting, on getting up from a table, and whenever the list changes. Errors: `no_table`,
 `bad_password`, `password_wait` (5 wrong ones within a minute from this address), `lobby_full`,
 `too_many_tables` (5 open from this address), `table_name`, `bad_blinds`, `bad_chips`,
-`at_table`, and for `close_table` `main_table` or `not_host`. When a table closes (its host or
-the server's `close` closed it, or it stood empty for 10 minutes) everyone still at it gets
+`at_table`, and for `close_table` `main_table`, `not_host` or `not_yours` (not the key of that
+table). When a table closes (its host, whoever opened it or the server's `close` closed it, or it
+stood empty for 10 minutes) everyone still at it gets
 `left` with `reason: closed` (and `by`: who closed it) and is back in the lobby; a hand being
 played is dropped.
 
@@ -212,7 +224,8 @@ At a table (client -> server)
 {"type":"new_game"}   // starting chips again, hand 1 next: same rule, no vote once the game is over
 {"type":"vote","agree":true}   // answer the open vote; every connected person must agree, one false drops it
 {"type":"leave"}      // get up: fold now if in a hand, the seat goes when it is over;
-                      // joining again with the same name and token brings the chips back
+                      // joining again with the same name and token brings the chips back,
+                      // and during that hand the seat itself
 {"type":"back"}       // sitting out after two timeouts in a row: deal me in again
 {"type":"rebuy"}      // out of chips: the starting chips again, counted as bought in
 {"type":"add_bot","style":"rl","count":2}   // the host seats bots that the server plays itself

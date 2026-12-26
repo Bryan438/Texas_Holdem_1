@@ -56,8 +56,10 @@ TEST(leaving_on_your_turn_folds_and_the_hand_goes_on){
   CHECK(h.t.get_turn() != s);
   CHECK(h.state(harness::client((s + 1) % 3))["seats"][s].value("status", "") == "left");
   CHECK_EQ(h.total_chips(), 600);                 // the chips stay at the table until the hand is over
-  // Nobody can take the name back while the hand runs.
+  // Nobody else can take the name while the hand runs.
   h.join(401, name);
+  CHECK(h.error_code(401) == "name_leaving");
+  h.join(401, name, "not the token");
   CHECK(h.error_code(401) == "name_leaving");
   h.play_out();
   CHECK(h.t.get_stage() == WAITING);
@@ -69,6 +71,51 @@ TEST(leaving_on_your_turn_folds_and_the_hand_goes_on){
     recorded = recorded || (a.value("action", "") == "fold" && a.value("reason", "") == "left");
   }
   CHECK(recorded);
+}
+
+TEST(whoever_leaves_during_a_hand_may_sit_down_again_before_it_is_over){
+  friends h;
+  h.start();
+  int s = h.t.get_turn(), next = (s + 1) % 3;
+  std::string name = h.t.seat(s).name, token = h.token_of(harness::client(s));
+  h.send(harness::client(s), {{"type", "leave"}});
+  CHECK(h.t.get_stage() == PREFLOP);
+  int turn = h.t.get_turn();
+  // A look at the lobby, and back: the same seat, folded, on any connection.
+  h.join(401, name, token);
+  CHECK(h.last(401, "error").is_null());
+  CHECK_EQ(h.last(401, "welcome").value("seat", -1), s);
+  CHECK(h.last(401, "welcome").value("token", "") == token);
+  CHECK_EQ(h.t.seat_count(), 3);
+  CHECK(h.state(401)["seats"][s].value("status", "") == "folded");
+  CHECK_EQ(h.t.get_turn(), turn);                 // nobody's move but theirs is touched
+  CHECK(h.got_kind(harness::client(next), "returned"));
+  h.send(401, {{"type", "action"}, {"action", "call"}});
+  CHECK(h.error_code(401) == "not_your_turn");
+  // The seat stays after the hand, and is dealt in again.
+  h.play_out();
+  CHECK_EQ(h.t.seat_count(), 3);
+  CHECK_EQ(h.total_chips(), 600);
+  h.send(harness::client(next), {{"type", "start"}});   // the host now
+  CHECK(h.t.seat(s).in_hand && h.t.seat(s).name == name);
+}
+
+TEST(whoever_leaves_all_in_finds_their_cards_still_in_play){
+  friends h;
+  h.start();
+  int s = h.t.get_turn(), next = (s + 1) % 3;
+  std::string name = h.t.seat(s).name, token = h.token_of(harness::client(s));
+  h.send(harness::client(s), {{"type", "action"}, {"action", "raise"}, {"amount", 200}});
+  CHECK(h.t.seat(s).all_in);
+  h.send(harness::client(s), {{"type", "leave"}});
+  CHECK(h.t.seat(s).in_hand);                     // nothing left to decide: no fold
+  h.join(401, name, token);
+  CHECK(h.state(401)["seats"][s].value("status", "") == "allin");
+  CHECK(h.state(401)["seats"][s]["cards"].is_array());
+  CHECK(h.got_kind(harness::client(next), "reconnected"));
+  h.play_out();
+  CHECK_EQ(h.t.seat_count(), 3);
+  CHECK_EQ(h.total_chips(), 600);
 }
 
 TEST(when_all_but_one_leave_the_last_one_wins_the_pot){

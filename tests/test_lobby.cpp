@@ -1,5 +1,6 @@
 // Several tables behind one server: the list, opening tables, sitting down
 // at one (with a password for a private one), getting up, closing.
+#include <ctime>
 #include <string>
 #include "test_framework.h"
 #include "table_harness.h"
@@ -573,6 +574,115 @@ TEST(the_host_closes_their_table_and_everyone_goes_back_to_the_lobby){
   // In the lobby, there is no table to close.
   h.send(1, {{"type", "close_table"}});
   CHECK(h.error_code(1) == "join_first");
+}
+
+TEST(whoever_opened_a_table_can_close_it_from_the_lobby){
+  hall h;
+  for(int c : {1, 2, 3}) h.connect(c);
+  int id = h.create(1);
+  json made = h.last(1, "table_created");
+  std::string key = made.value("key", "");
+  CHECK_EQ(key.size(), 32);
+  h.join(1, "Ann", id);
+  h.join(2, "Bob", id);
+  h.send(2, {{"type", "add_bot"}});
+  h.send(1, {{"type", "leave"}});
+  CHECK_EQ(h.l.table_of(1), -1);
+  CHECK(h.l.find(id)->host_name() == "Bob");     // no longer the host, but it is still her table
+  h.send(2, {{"type", "add_bot"}});
+  h.send(2, {{"type", "start"}});                // a hand is being played: it is dropped
+  CHECK(h.l.find(id)->get_stage() != WAITING);
+
+  int lists = h.count(1, "lobby");
+  h.send(1, {{"type", "close_table"}, {"table", id}, {"key", key}});
+  CHECK(h.l.find(id) == nullptr);
+  CHECK(h.last(2, "left").value("reason", "") == "closed");
+  CHECK(h.last(2, "left").value("by", "") == "Ann");
+  CHECK_EQ(h.l.table_of(2), -1);
+  CHECK_EQ(h.count(1, "lobby"), lists + 1);      // everyone sees that it is gone
+  for(int c : {1, 2, 3}) CHECK_EQ(h.tables(c).size(), 1);
+  CHECK_EQ(h.count(1, "error"), 0);
+
+  // Once more: there is nothing left to close.
+  h.send(1, {{"type", "close_table"}, {"table", id}, {"key", key}});
+  CHECK(h.error_code(1) == "no_table");
+}
+
+TEST(a_table_is_closed_only_with_its_own_key){
+  hall h;
+  for(int c : {1, 2}) h.connect(c);
+  int ann = h.create(1), bob = h.create(2);
+  std::string anns = h.last(1, "table_created").value("key", ""), bobs = h.last(2, "table_created").value("key", "");
+  CHECK(!anns.empty() && !bobs.empty() && anns != bobs);
+  // Bob's, none, an empty one, something that is no key at all: from the lobby...
+  for(const json& wrong : {json(bobs), json(), json(""), json(7), json::array({anns}), json{{"key", anns}}}){
+    h.send(2, {{"type", "close_table"}, {"table", ann}, {"key", wrong}});
+    CHECK(h.error_code(2) == "not_yours");
+  }
+  h.send(2, {{"type", "close_table"}, {"table", ann}});
+  CHECK(h.error_code(2) == "not_yours");
+  // ...or as the host of another table, which must not be closed by mistake.
+  h.join(2, "Bob", bob);
+  h.send(2, {{"type", "close_table"}, {"table", ann}});
+  CHECK(h.error_code(2) == "not_yours");
+  CHECK(h.l.find(ann) != nullptr && h.l.find(bob) != nullptr);
+  CHECK_EQ(h.l.table_of(2), bob);
+
+  // The main table has no key, and what is no table's number closes nothing.
+  h.send(1, {{"type", "close_table"}, {"table", (int)lobby::MAIN}, {"key", ""}});
+  CHECK(h.error_code(1) == "main_table");
+  for(const json& nowhere : {json(99), json(-1), json("2"), json(2.0), json(), json::array({ann})}){
+    h.send(1, {{"type", "close_table"}, {"table", nowhere}, {"key", anns}});
+    CHECK(h.error_code(1) == "no_table");
+  }
+  CHECK_EQ(h.l.table_count(), 3);
+  // With the right one it closes, though she sits at another table meanwhile.
+  h.join(1, "Ann", bob);
+  h.send(1, {{"type", "close_table"}, {"table", ann}, {"key", anns}});
+  CHECK(h.l.find(ann) == nullptr);
+  CHECK_EQ(h.l.table_of(1), bob);
+}
+
+TEST(a_tables_key_goes_only_to_whoever_opened_it){
+  hall h;
+  for(int c : {1, 2}) h.connect(c);
+  int id = h.create(1);
+  json made = h.last(1, "table_created");
+  std::string key = made.value("key", "");
+  h.join(1, "Ann", id);
+  h.join(2, "Bob", id);
+  h.send(1, {{"type", "chat"}, {"text", "hello"}});
+  h.send(1, {{"type", "leave"}});
+  h.connect(3);
+  h.send(3, {{"type", "list_tables"}});
+  for(int c : {1, 2, 3}){
+    for(const json& m : h.out.got[c]){
+      if(m["type"] != "table_created") CHECK(m.dump().find(key) == std::string::npos);
+    }
+  }
+  // The list says when it was opened: that, with the number, is how she knows it again.
+  int64_t now = (int64_t)std::time(nullptr);
+  CHECK(made.value("opened", (int64_t)0) > now - 60 && made.value("opened", (int64_t)0) <= now);
+  bool listed = false;
+  for(const json& t : h.tables(3)){
+    if(t["id"] == id) listed = t["opened"] == made["opened"];
+    CHECK(t["opened"].is_number_integer());      // the main one too
+  }
+  CHECK(listed);
+}
+
+TEST(a_table_closed_before_its_opener_sat_down_names_nobody){
+  hall h;
+  for(int c : {1, 2, 3}) h.connect(c);
+  int id = h.create(1);
+  std::string key = h.last(1, "table_created").value("key", "");
+  h.join(2, "Bob", id);
+  h.l.on_disconnect(1);
+  h.connect(1);                                  // somebody else, on the same number
+  h.join(1, "Eve", id);
+  h.send(3, {{"type", "close_table"}, {"table", id}, {"key", key}});   // Ann, on a new connection
+  CHECK(h.last(2, "left").value("reason", "") == "closed");
+  CHECK(!h.last(2, "left").contains("by"));      // least of all Eve
 }
 
 TEST(the_console_closes_any_table_but_the_main_one){
