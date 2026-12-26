@@ -1,5 +1,6 @@
 // Talking at the table: messages and quick phrases, what is turned away (too
 // long, too many, from a bot), the last lines for newcomers, the host's mute.
+#include <ctime>
 #include <string>
 #include "test_framework.h"
 #include "table_harness.h"
@@ -36,6 +37,22 @@ TEST(everyone_at_the_table_hears_what_is_said){
     CHECK(line.value("text", "") == "hello there");
     CHECK(!line.contains("phrase"));
   }
+}
+
+TEST(a_message_says_when_it_was_written){
+  talk h;
+  int64_t before = (int64_t)time(nullptr);
+  h.say(harness::client(0), "what time is it");
+  int64_t after = (int64_t)time(nullptr) + 1;
+  json line = h.last(harness::client(1), "chat");
+  CHECK(line["at"].is_number_integer());
+  int64_t at = line.value("at", (int64_t)0);
+  CHECK(at >= before && at <= after);
+  // Somebody who sits down later reads the same time, not the time of joining.
+  h.join(77, "Late");
+  json history = h.last(77, "chat_history");
+  CHECK_EQ((int)history["messages"].size(), 1);
+  CHECK(history["messages"][0].value("at", (int64_t)0) == at);
 }
 
 TEST(a_message_is_one_line_of_at_most_200_characters){

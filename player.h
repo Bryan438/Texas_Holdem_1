@@ -16,6 +16,7 @@ struct player{
   bool bot = false;         // said so when joining (thbot does); people do not
   bool house = false;       // a bot the server runs itself (added from a page): no connection
   std::string style;        // a house bot's style: "rl", "equity", ...
+  int face = 0;             // the portrait they chose on the page: its number, 0 = none
   int buy_in = 0;           // chips at the start of this game, to tell who is up or down
   int64_t gone_since = 0;   // when the connection dropped (table clock); used while !connected
   bool leaving = false;

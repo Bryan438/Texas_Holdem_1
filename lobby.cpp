@@ -242,7 +242,7 @@ void lobby::handle_join(int client, const json& msg){
   // Only what the table asks for goes on to it. The message as it came may be
   // nested so deep that writing it out again would overflow the stack.
   json join = {{"type", "join"}};
-  for(const char* field : {"name", "token", "bot"}){
+  for(const char* field : {"name", "token", "bot", "face"}){
     if(msg.contains(field) && msg[field].is_primitive()){
       join[field] = msg[field];
     }

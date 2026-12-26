@@ -11,76 +11,43 @@ export function cardParts(code) {
   return { rank: rank === 'T' ? '10' : rank, suit: SUITS[suit], red: suit === 'h' || suit === 'd' };
 }
 
-// Where a seat sits around the table, in percent of the width and height of
-// the ring the seats stand on. The viewer is at the bottom centre; the next seat to act is on
-// their left, so play goes clockwise as at a real table. `reach` is how far
-// from the centre (1 = on the seats' ring). `shape`, when given, is the
-// ring's height over its width: on a phone's narrow oval equal angles crowd
-// the seats at its two ends, so then they are spaced equally along the edge.
-export function seatPosition(seat, you, count, reach = 1, shape = null) {
-  const n = Math.max(1, count);
-  const steps = (((seat - Math.max(0, you)) % n) + n) % n;
-  const angle = shape > 0 && n > 1 ? alongEdge(steps / n, shape)
-                                   : Math.PI / 2 + (steps * 2 * Math.PI) / n;
-  return {
-    x: 50 + 50 * reach * Math.cos(angle),
-    y: 50 + 50 * reach * Math.sin(angle),
-  };
-}
+// Where the players sit. You are in the middle of the lower edge; the others
+// follow clockwise, the next to act on your left, as at a real table. A place is
+// an edge of the table and how far along it the plate lies, in percent from the
+// top or from the left; style.css puts the plate, the cards and the chips there.
+// Written down for the left half, from you on: along the lower edge, up the left
+// side, along the top (both halves). The right side is its mirror image.
+const WIDE = {
+  2: [[], [], [50]],
+  3: [[], [], [27, 73]],
+  4: [[], [31], [50]],
+  5: [[], [81], [27, 73]],
+  6: [[], [81, 31], [50]],
+  7: [[], [81, 31], [27, 73]],
+  8: [[], [81, 31], [20, 50, 80]],
+  9: [[20], [66, 27], [27, 73]],
+  10: [[20], [66, 27], [20, 50, 80]],
+  11: [[20], [73, 48, 22], [27, 73]],
+  12: [[20], [73, 48, 22], [20, 50, 80]],
+};
+// On a phone: a column on each side, and one player across the table when the
+// others do not come out even.
+const COLUMN = [[], [36], [67, 26], [79, 48, 17], [86, 62, 38, 14], [88, 69, 50, 31, 12]];
 
-// The angle on an oval (width 1, height `tall`) that lies `share` of the way
-// round its edge, starting at the bottom and going the way the seats go.
-function alongEdge(share, tall) {
-  const STEPS = 720;
-  const at = (angle) => ({ x: Math.cos(angle), y: tall * Math.sin(angle) });
-  const lengths = [0];
-  let before = at(Math.PI / 2);
-  for (let i = 1; i <= STEPS; i++) {
-    const now = at(Math.PI / 2 + (i * 2 * Math.PI) / STEPS);
-    lengths.push(lengths[i - 1] + Math.hypot(now.x - before.x, now.y - before.y));
-    before = now;
-  }
-  const goal = share * lengths[STEPS];
-  let i = 1;
-  while (i < STEPS && lengths[i] < goal) i++;
-  const piece = lengths[i] - lengths[i - 1];
-  const part = piece > 0 ? (goal - lengths[i - 1]) / piece : 0;
-  return Math.PI / 2 + ((i - 1 + part) * 2 * Math.PI) / STEPS;
-}
-
-// Where a seat's bet lies on the felt: just outside the seat's box, on the
-// line from the seat to the middle of the table. All in pixels.
-//   seat, middle   centres: { x, y }
-//   box            the seat's size: { width, height }
-//   gap            from the box's edge to the centre of the chips
-export function chipPlace(seat, middle, box, gap) {
-  let dx = middle.x - seat.x, dy = middle.y - seat.y;
-  const length = Math.hypot(dx, dy);
-  if (length < 1e-6) return { x: seat.x, y: seat.y };
-  dx /= length;
-  dy /= length;
-  // How far along that line the box's edge is: whichever side it leaves by.
-  const toSide = Math.abs(dx) > 1e-6 ? box.width / 2 / Math.abs(dx) : Infinity;
-  const toTopOrBottom = Math.abs(dy) > 1e-6 ? box.height / 2 / Math.abs(dy) : Infinity;
-  const out = Math.min(toSide, toTopOrBottom, length) + gap;
-  return { x: seat.x + dx * out, y: seat.y + dy * out };
-}
-
-// Chips that would lie on the cards in the middle go beside them instead: the
-// nearest way out that does not end on their player's plate.
-//   chips, board, plate    middles and sizes: { x, y, width, height }
-//   gap                    the room to leave between the chips and the board
-export function besideBoard(chips, board, plate, gap) {
-  const touch = (at, box, room) => Math.abs(at.x - box.x) < (chips.width + box.width) / 2 + room - 0.01
-                                && Math.abs(at.y - box.y) < (chips.height + box.height) / 2 + room - 0.01;
-  if (!touch(chips, board, gap)) return { x: chips.x, y: chips.y };
-  const across = (chips.width + board.width) / 2 + gap, up = (chips.height + board.height) / 2 + gap;
-  const far = (at) => Math.abs(at.x - chips.x) + Math.abs(at.y - chips.y);
-  const ways = [
-    { x: chips.x, y: board.y + (chips.y <= board.y ? -up : up) },
-    { x: board.x + (chips.x <= board.x ? -across : across), y: chips.y },
-  ].sort((a, b) => far(a) - far(b));
-  return ways.find((at) => !touch(at, plate, 0)) || ways[0];
+export function seatPlaces(you, count, narrow = false) {
+  const n = Math.max(1, count), others = n - 1;
+  const [low, side, top] = n === 1 ? [[], [], []] : !narrow ? WIDE[Math.min(12, n)]
+                         : [[], COLUMN[Math.min(5, others >> 1)], others % 2 ? [50] : []];
+  // The chips a player bets lie beyond their cards, towards the middle. Level
+  // with the board there is no room for them: they lie under the cards.
+  const at = (edge, share) => ({ side: edge, at: share,
+    chips: edge === 'left' || edge === 'right' ? (Math.abs(share - 50) < 9 ? 'under' : '') : share > 50 ? 'before' : '' });
+  const round = [
+    at('bottom', 50),
+    ...low.map((x) => at('bottom', x)), ...side.map((y) => at('left', y)), ...top.map((x) => at('top', x)),
+    ...side.map((y) => at('right', y)).reverse(), ...low.map((x) => at('bottom', 100 - x)).reverse(),
+  ];
+  return [...Array(n).keys()].map((seat) => round[(((seat - Math.max(0, you)) % n) + n) % n % round.length]);
 }
 
 // The raise sizes offered on the viewer's turn, as "raise to" totals for this
@@ -123,10 +90,11 @@ export function lastMoves(events) {
   return moves;
 }
 
-// The line under a player's name, as on a televised table: what they just did,
-// what keeps them out, what they won, or else how many big blinds they have.
-//   key     the words, for i18n.js; `n` and `hand` go into them
+// The few words on a player's plate: what they just did, what keeps them out,
+// what they won. Null when there is nothing to say.
+//   key     the words, for i18n.js; `hand` goes into them
 //   style   how it looks: turn, allin, won, away, quiet or ''
+//   n       the amount that goes with it, if any
 // The amount of a move is what now lies in front of the player this round, so
 // it is right for a call too (whose event only says what was added).
 export function seatLine(state, seat, move) {
@@ -136,61 +104,22 @@ export function seatLine(state, seat, move) {
   // Everyone is all-in and the hands lie open: what each one makes so far.
   if (live && seat.hand) return line('line.hand', seat.stack === 0 ? 'allin' : '', 0, seat.hand);
   if (live && seat.in_hand) return line('status.' + seat.status, 'away');   // gone, their cards still in play
-  if (seat.status === 'allin') return seat.bet > 0 ? line('action.allin', 'allin', seat.bet) : line('status.allin', 'allin');
+  if (seat.status === 'allin') return line('status.allin', 'allin', seat.bet);
   const won = live ? null : (state.result || []).find((r) => r.seat === seat.seat);
-  if (won) return won.hand ? line('line.won.hand', 'won', won.amount, won.hand) : line('line.won', 'won', won.amount);
+  if (won) return line('line.won', 'won', won.amount, won.hand || '');
   if (isOut(seat)) return line('status.' + seat.status, 'quiet');
   if (live && state.turn === seat.seat) return line(seat.seat === state.you ? 'line.turn.you' : 'line.turn', 'turn');
   if (seat.hand) return line('line.hand', '', 0, seat.hand);
   if (live && (move === 'small_blind' || move === 'big_blind')) return line('line.' + move, '', seat.bet);
-  if (live && move === 'check') return line('action.check');
-  if (live && seat.bet > 0) return line(move === 'call' || move === 'raise' ? 'action.' + move : 'action.bet', '', seat.bet);
-  return line('line.blinds', 'quiet', bigBlinds(seat.stack, state.blinds[1]));
+  if (live && move === 'check') return line('line.check');
+  if (live && seat.bet > 0) return line('line.' + (move === 'call' || move === 'raise' ? move : 'bet'), '', seat.bet);
+  return null;
 }
 
 // Not playing this hand, or no longer. (`in_hand`: they are gone, but their
 // cards are still in play.)
 export function isOut(seat) {
   return !seat.in_hand && ['folded', 'sitting_out', 'idle', 'disconnected', 'busted', 'left'].includes(seat.status);
-}
-
-// A stack in big blinds: whole ones, or one decimal when there are few left.
-export function bigBlinds(stack, blind) {
-  const n = stack / Math.max(1, blind);
-  return n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
-}
-
-// How much the players' plates must shrink so that no two of them touch: 1
-// when they fit as they are, and never less than `least`.
-//   plates  centres and sizes in pixels: { x, y, width, height }
-//   gap     the room to leave between two of them
-export function plateFit(plates, gap, least) {
-  let fit = 1;
-  plates.forEach((a, i) => {
-    for (const b of plates.slice(0, i)) {
-      // Side by side or one above the other: either will do.
-      const across = (Math.abs(a.x - b.x) - gap) / ((a.width + b.width) / 2);
-      const down = (Math.abs(a.y - b.y) - gap) / ((a.height + b.height) / 2);
-      fit = Math.min(fit, Math.max(across, down));
-    }
-  });
-  return Math.max(least, fit);
-}
-
-// On a low, narrow table the plates at the sides would lie over the cards in
-// the middle. Then all of those that reach in that far move out, so that they
-// still stand in line, but not past the table's edges. Their new middles.
-//   plates, board   middles and sizes in pixels: { x, y, width, height }
-//   gap             the room to leave between a plate and the board
-//   left, right     the edges
-export function clearOfBoard(plates, board, gap, left, right) {
-  const room = (plate) => (plate.width + board.width) / 2 + gap;
-  const reachesIn = (plate) => Math.abs(plate.x - board.x) > board.width / 2 && Math.abs(plate.x - board.x) < room(plate);
-  const level = (plate) => Math.abs(plate.y - board.y) < (plate.height + board.height) / 2 + gap;
-  if (!plates.some((plate) => reachesIn(plate) && level(plate))) return plates.map((plate) => plate.x);
-  return plates.map((plate) => !reachesIn(plate) ? plate.x
-    : plate.x < board.x ? Math.max(left + plate.width / 2, board.x - room(plate))
-    : Math.min(right - plate.width / 2, board.x + room(plate)));
 }
 
 // A table named after a player, whose name is cut short where the whole would
@@ -268,8 +197,30 @@ export function formatChips(n) {
   return Number(n).toLocaleString('en-US');
 }
 
+// "$1,250"
+export function money(n) {
+  return '$' + formatChips(n);
+}
+
+// What was won or lost: "+$40", "−$15", "$0"
+export function signedMoney(n) {
+  return (n > 0 ? '+' : n < 0 ? '−' : '') + money(Math.abs(n));
+}
+
+// "#01": the number of a table, as it stands in the bar and in the lobby
+export function tableNumber(id) {
+  return '#' + String(id).padStart(2, '0');
+}
+
 // "0:07", "4:59"
 export function formatSeconds(seconds) {
   const s = Math.max(0, Math.ceil(seconds));
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+// "21:42", on this device's clock. `at` is in seconds since 1970, as the server sends it.
+export function timeOfDay(at) {
+  if (!Number.isFinite(at)) return '';
+  const when = new Date(at * 1000);
+  return String(when.getHours()).padStart(2, '0') + ':' + String(when.getMinutes()).padStart(2, '0');
 }

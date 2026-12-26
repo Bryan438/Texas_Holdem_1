@@ -1,9 +1,11 @@
 // Run with: node --test web/tests
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cardParts, seatPosition, chipPlace, besideBoard, plateFit, lastMoves, seatLine, isOut, bigBlinds, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, formatSeconds, toCall, connectionCheck, clearOfBoard, namedAfter, screenStaysOn } from '../logic.js';
+import { readFileSync } from 'node:fs';
+import { cardParts, seatPlaces, lastMoves, seatLine, isOut, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet, boardOn,
+         formatChips, formatSeconds, money, signedMoney, tableNumber, timeOfDay, toCall, connectionCheck, namedAfter, screenStaysOn } from '../logic.js';
 import { LANGUAGES, translate, handName, eventKey, eventPieces, errorText, allKeys } from '../i18n.js';
+import { portrait, seedOf, FACES } from '../avatar.js';
 
 test('cards are read from their two-letter codes', () => {
   assert.deepEqual(cardParts('Td'), { rank: '10', suit: '♦', red: true });
@@ -15,145 +17,50 @@ test('cards are read from their two-letter codes', () => {
 });
 
 test('the viewer sits at the bottom and play goes clockwise', () => {
-  const me = seatPosition(2, 2, 4);
-  assert.ok(Math.abs(me.x - 50) < 1e-9 && me.y > 99);
-  const next = seatPosition(3, 2, 4);          // acts after me: on my left
-  assert.ok(next.x < 1 && Math.abs(next.y - 50) < 1e-9);
-  const across = seatPosition(0, 2, 4);
-  assert.ok(Math.abs(across.x - 50) < 1e-9 && across.y < 1);
-  const before = seatPosition(1, 2, 4);        // acted before me: on my right
-  assert.ok(before.x > 99);
-  // Chips sit between the seat and the middle of the table.
-  const chips = seatPosition(2, 2, 4, 0.5);
-  assert.ok(chips.y > 50 && chips.y < me.y);
-  // Every seat of a full table has its own place, inside the table.
-  const places = new Set();
-  for (let seat = 0; seat < 12; seat++) {
-    const p = seatPosition(seat, 5, 12);
-    assert.ok(p.x >= -1e-9 && p.x <= 100 + 1e-9 && p.y >= -1e-9 && p.y <= 100 + 1e-9);
-    places.add(p.x.toFixed(3) + ',' + p.y.toFixed(3));
-  }
-  assert.equal(places.size, 12);
-});
-
-test('on a phone the seats are spaced evenly round the edge', () => {
-  const tall = 1.6;
-  // In pixels, for a ring 100 wide and 160 high.
-  const places = [];
-  for (let seat = 0; seat < 12; seat++) {
-    const p = seatPosition(seat, 3, 12, 1, tall);
-    places.push({ x: p.x, y: p.y * tall });
-  }
-  // The viewer stays at the bottom centre, the seat across at the top, and the
-  // next to act on their left.
-  assert.ok(Math.abs(places[3].x - 50) < 1e-6 && places[3].y > 159);
-  assert.ok(Math.abs(places[9].x - 50) < 1e-6 && places[9].y < 1);
-  assert.ok(places[4].x < 50);
-  // Neighbours are about as far apart all the way round.
-  const gaps = places.map((p, i) => Math.hypot(p.x - places[(i + 1) % 12].x, p.y - places[(i + 1) % 12].y));
-  assert.ok(Math.max(...gaps) / Math.min(...gaps) < 1.1);
-  // Equal angles would have bunched them at the ends.
-  const even = [];
-  for (let seat = 0; seat < 12; seat++) {
-    const p = seatPosition(seat, 3, 12);
-    even.push({ x: p.x, y: p.y * tall });
-  }
-  const evenGaps = even.map((p, i) => Math.hypot(p.x - even[(i + 1) % 12].x, p.y - even[(i + 1) % 12].y));
-  assert.ok(Math.max(...evenGaps) / Math.min(...evenGaps) > 1.3);
-  // A phone on its side: a wide oval, the same idea.
-  const wide = [];
-  for (let seat = 0; seat < 12; seat++) {
-    const p = seatPosition(seat, 3, 12, 1, 0.6);
-    wide.push({ x: p.x, y: p.y * 0.6 });
-  }
-  const wideGaps = wide.map((p, i) => Math.hypot(p.x - wide[(i + 1) % 12].x, p.y - wide[(i + 1) % 12].y));
-  assert.ok(Math.max(...wideGaps) / Math.min(...wideGaps) < 1.1);
-  // Given no shape (a wide screen) they are placed by equal angles, as before.
-  assert.deepEqual(seatPosition(5, 3, 12, 1, null), seatPosition(5, 3, 12));
-});
-
-test('a bet lies just inside its seat, toward the middle', () => {
-  const middle = { x: 400, y: 200 }, box = { width: 120, height: 80 };
-  // Seat at the bottom: straight up, past the box's top edge.
-  assert.deepEqual(chipPlace({ x: 400, y: 400 }, middle, box, 20), { x: 400, y: 340 });
-  // Seat on the left: straight right, past its side.
-  assert.deepEqual(chipPlace({ x: 0, y: 200 }, middle, box, 20), { x: 80, y: 200 });
-  // Seat at a corner: leaves through whichever edge comes first, never inside the box.
-  const corner = chipPlace({ x: 100, y: 380 }, middle, box, 20);
-  assert.ok(corner.x > 100 && corner.y < 380);
-  assert.ok(Math.abs(corner.x - 100) >= 60 || Math.abs(corner.y - 380) >= 40);
-  // A table so small the seat covers the middle: stop there, do not shoot past.
-  const tiny = chipPlace({ x: 400, y: 230 }, middle, box, 0);
-  assert.deepEqual(tiny, { x: 400, y: 200 });
-  assert.deepEqual(chipPlace(middle, middle, box, 20), middle);
-});
-
-test('chips make way for the cards in the middle of the table', () => {
-  const chips = (x, y) => ({ x, y, width: 50, height: 20 });
-  const board = { x: 400, y: 200, width: 200, height: 60 };
-  const away = { x: 0, y: 0, width: 100, height: 60 };       // their player's plate, nowhere near
-  // Clear of the cards: they stay where they are.
-  assert.deepEqual(besideBoard(chips(200, 200), board, away, 4), { x: 200, y: 200 });
-  assert.deepEqual(besideBoard(chips(400, 100), board, away, 4), { x: 400, y: 100 });
-  // On them: out by the nearest way, with the gap.
-  assert.deepEqual(besideBoard(chips(400, 185), board, away, 4), { x: 400, y: 156 });
-  assert.deepEqual(besideBoard(chips(410, 215), board, away, 4), { x: 410, y: 244 });
-  assert.deepEqual(besideBoard(chips(290, 185), board, away, 4), { x: 271, y: 185 });
-  assert.deepEqual(besideBoard(chips(510, 215), board, away, 4), { x: 529, y: 215 });
-  // Only just too close still counts.
-  assert.deepEqual(besideBoard(chips(272, 200), board, away, 4), { x: 271, y: 200 });
-  assert.deepEqual(besideBoard(chips(271, 200), board, away, 4), { x: 271, y: 200 });
-  // Not onto their player's plate, unless there is no other way.
-  assert.deepEqual(besideBoard(chips(290, 185), board, { x: 200, y: 200, width: 100, height: 60 }, 4), { x: 290, y: 156 });
-  assert.deepEqual(besideBoard(chips(290, 185), board, { x: 280, y: 180, width: 200, height: 100 }, 4), { x: 271, y: 185 });
-});
-
-test('plates shrink just enough that no two of them touch', () => {
-  const at = (x, y, width = 100, height = 60) => ({ x, y, width, height });
-  assert.equal(plateFit([], 6, 0.5), 1);
-  assert.equal(plateFit([at(0, 0)], 6, 0.5), 1);
-  // Apart sideways, or one above the other: either is enough.
-  assert.equal(plateFit([at(0, 0), at(106, 0)], 6, 0.5), 1);
-  assert.equal(plateFit([at(0, 0), at(10, 66)], 6, 0.5), 1);
-  // Too close: 86 px between centres leaves room for 80 px of plate.
-  assert.equal(plateFit([at(0, 0), at(86, 0)], 6, 0.5), 0.8);
-  // The easier way out is taken, the worst pair decides, sizes may differ.
-  assert.equal(plateFit([at(0, 0), at(86, 60)], 6, 0.5), 0.9);
-  assert.equal(plateFit([at(0, 0), at(86, 0), at(300, 0), at(376, 0)], 6, 0.5), 0.7);
-  assert.equal(plateFit([at(0, 0, 140), at(114, 0, 100)], 6, 0.5), 0.9);
-  // Never less than the least.
-  assert.equal(plateFit([at(0, 0), at(10, 0)], 6, 0.5), 0.5);
-
-  // The size it gives does fit: 12 seats on an oval, whatever the table's shape.
-  for (const [width, height] of [[560, 330], [330, 560], [420, 300]]) {
-    const plates = [...Array(12).keys()].map((seat) => {
-      const p = seatPosition(seat, 0, 12);
-      return { x: p.x / 100 * width, y: p.y / 100 * height, width: 140, height: 62 };
-    });
-    const fit = plateFit(plates, 6, 0.1);
-    assert.ok(fit > 0.3 && fit < 1);
-    plates.forEach((a, i) => plates.slice(0, i).forEach((b) => {
-      assert.ok(Math.abs(a.x - b.x) >= 140 * fit + 5.99 || Math.abs(a.y - b.y) >= 62 * fit + 5.99);
-    }));
+  for (const narrow of [false, true]) for (let count = 1; count <= 12; count++) for (let you = 0; you < count; you++) {
+    const places = seatPlaces(you, count, narrow), where = (after) => places[(you + after) % count];
+    assert.equal(places.length, count);
+    assert.deepEqual(where(0), { side: 'bottom', at: 50, chips: '' });
+    if (count > 3) {
+      assert.ok(where(1).side === 'left' || (where(1).side === 'bottom' && where(1).at < 50), 'the next to act is on your left');
+      assert.ok(where(count - 1).side === 'right' || (where(count - 1).side === 'bottom' && where(count - 1).at > 50), 'who acted before you is on your right');
+    }
+    // The way round: along the lower edge to the left, up, across, and down again.
+    const angle = ({ side, at }) => ({ bottom: at <= 50 ? 50 - at : 500 - at, left: 200 - at, top: 200 + at, right: 300 + at })[side];
+    for (let i = 1; i < count; i++) assert.ok(angle(where(i)) > angle(where(i - 1)), `${count} players, ${i} after you`);
+    // The right half is the left one in a mirror.
+    const other = { left: 'right', right: 'left', top: 'top', bottom: 'bottom' };
+    for (let i = 1; i < count; i++) {
+      const a = where(i), b = where(count - i), upright = a.side === 'left' || a.side === 'right';
+      assert.deepEqual([b.side, b.at], [other[a.side], upright ? a.at : 100 - a.at]);
+    }
   }
 });
 
-test('plates at the sides make way for the cards in the middle', () => {
-  const at = (x, y, width = 80, height = 80) => ({ x, y, width, height });
-  const board = { x: 180, y: 150, width: 180, height: 40 };          // from 90 to 270
-  const clear = (...plates) => clearOfBoard(plates, board, 4, 0, 360);
-  // None of them over the board: nobody moves, however far they reach in.
-  assert.deepEqual(clear(at(180, 300), at(50, 50), at(310, 50)), [180, 50, 310]);
-  // One is: it moves out, just clear of the board, and so do the others that
-  // reach in as far, so that they still stand in line. Yours stays.
-  assert.deepEqual(clear(at(180, 300), at(50, 260), at(50, 120), at(310, 120), at(310, 260)), [180, 46, 46, 314, 314]);
-  assert.deepEqual(clear(at(180, 20), at(60, 120), at(20, 200)), [180, 46, 20]);
-  // Not past the edge of the table, even if a little stays covered.
-  assert.deepEqual(clear(at(60, 150, 100), at(300, 150, 100)), [50, 310]);
-  // Only just too close counts; a plate in the middle, above or below, has no side to go to.
-  assert.deepEqual(clear(at(46, 150), at(47, 150)), [46, 46]);
-  assert.deepEqual(clear(at(180, 200), at(100, 200)), [180, 100]);
-  assert.deepEqual(clearOfBoard([], board, 4, 0, 360), []);
+test('no two players share a place, however many there are', () => {
+  for (const narrow of [false, true]) for (let count = 2; count <= 12; count++) {
+    const places = seatPlaces(1, count, narrow);
+    for (const side of ['left', 'right', 'top', 'bottom']) {
+      const on = places.filter((p) => p.side === side).map((p) => p.at).sort((a, b) => a - b);
+      // A plate with its cards and tab needs about a fifth of a side, and more of a wide table's edge.
+      for (let i = 1; i < on.length; i++) assert.ok(on[i] - on[i - 1] >= (narrow ? 17 : 25), `${count} players: ${on} on the ${side}`);
+      for (const at of on) assert.ok(at >= 12 && at <= 88);
+    }
+    if (narrow) assert.ok(places.filter((p) => p.side === 'top').length <= 1 && places.filter((p) => p.side === 'bottom').length === 1);
+  }
+  // Not at the table yet, or a table of a size nobody planned for: a place all the same.
+  assert.equal(seatPlaces(-1, 4)[0].side, 'bottom');
+  assert.deepEqual(seatPlaces(0, 0), [{ side: 'bottom', at: 50, chips: '' }]);
+  for (const place of seatPlaces(0, 15)) assert.ok(place.side);
+});
+
+test('a bet keeps clear of the board, on the side of the middle', () => {
+  const chips = (count, seat) => seatPlaces(0, count)[seat].chips;
+  assert.equal(chips(11, 3), 'under');             // level with the board: under the cards
+  assert.equal(chips(11, 8), 'under');
+  assert.equal(chips(6, 1), '');
+  assert.equal(chips(8, 3), '');                   // the left half of the upper edge: after the cards
+  assert.equal(chips(8, 5), 'before');             // the right half: before them
 });
 
 test('a table named after a player fits, however long the name', () => {
@@ -205,29 +112,29 @@ test('the last move of each player is that of the round now running', () => {
   assert.equal(lastMoves([]).size, 0);
 });
 
-test('the line under a name says the one thing that matters most', () => {
+test('the tab on a plate says the one thing that matters most', () => {
   const seat = (more) => ({ seat: 1, name: 'Bob', stack: 180, bet: 0, status: 'active', ...more });
   const table = (more) => ({ stage: 'flop', you: 0, turn: 0, blinds: [1, 2], ...more });
-  const line = (state, s, move) => { const { key, style, n, hand } = seatLine(state, s, move); return [key, style, n, hand]; };
+  const line = (state, s, move) => { const said = seatLine(state, s, move); return said && [said.key, said.style, said.n, said.hand]; };
 
   // What they just did, with what lies in front of them this round.
-  assert.deepEqual(line(table(), seat({ bet: 12 }), 'call'), ['action.call', '', 12, '']);
-  assert.deepEqual(line(table(), seat({ bet: 12 }), 'bet'), ['action.bet', '', 12, '']);
-  assert.deepEqual(line(table(), seat({ bet: 40 }), 'raise'), ['action.raise', '', 40, '']);
-  assert.deepEqual(line(table(), seat(), 'check'), ['action.check', '', 0, '']);
+  assert.deepEqual(line(table(), seat({ bet: 12 }), 'call'), ['line.call', '', 12, '']);
+  assert.deepEqual(line(table(), seat({ bet: 12 }), 'bet'), ['line.bet', '', 12, '']);
+  assert.deepEqual(line(table(), seat({ bet: 40 }), 'raise'), ['line.raise', '', 40, '']);
+  assert.deepEqual(line(table(), seat(), 'check'), ['line.check', '', 0, '']);
   assert.deepEqual(line(table(), seat({ bet: 1 }), 'small_blind'), ['line.small_blind', '', 1, '']);
   assert.deepEqual(line(table(), seat({ bet: 2 }), 'big_blind'), ['line.big_blind', '', 2, '']);
   // A page opened in the middle of a hand has not heard the move: the bet still shows.
-  assert.deepEqual(line(table(), seat({ bet: 12 }), undefined), ['action.bet', '', 12, '']);
-  // Nothing yet this round: how deep they are.
-  assert.deepEqual(line(table(), seat(), undefined), ['line.blinds', 'quiet', 90, '']);
+  assert.deepEqual(line(table(), seat({ bet: 12 }), undefined), ['line.bet', '', 12, '']);
+  // Nothing yet this round: no tab.
+  assert.equal(line(table(), seat(), undefined), null);
 
   // Their turn comes before what they did earlier; for you it is "your turn".
   assert.deepEqual(line(table({ turn: 1 }), seat({ bet: 2 }), 'big_blind'), ['line.turn', 'turn', 0, '']);
   assert.deepEqual(line(table({ turn: 1, you: 1 }), seat(), undefined), ['line.turn.you', 'turn', 0, '']);
 
   // All in: how much, as long as it lies there; later just that they are.
-  assert.deepEqual(line(table(), seat({ stack: 0, bet: 180, status: 'allin' }), 'call'), ['action.allin', 'allin', 180, '']);
+  assert.deepEqual(line(table(), seat({ stack: 0, bet: 180, status: 'allin' }), 'call'), ['status.allin', 'allin', 180, '']);
   assert.deepEqual(line(table({ stage: 'river' }), seat({ stack: 0, status: 'allin' }), undefined), ['status.allin', 'allin', 0, '']);
 
   // Out of the hand, and a lost connection that may still come back.
@@ -247,13 +154,13 @@ test('the line under a name says the one thing that matters most', () => {
   assert.deepEqual(line(open, seat({ status: 'active', stack: 40, bet: 90, hand: 'One pair' }), 'raise'), ['line.hand', '', 0, 'One pair']);
   assert.deepEqual(line(open, seat({ status: 'disconnected', in_hand: true, stack: 0, hand: 'One pair' }), 'call'), ['line.hand', 'allin', 0, 'One pair']);
 
-  // Between hands: who won what with which hand, the hands that were shown, the rest.
+  // Between hands: who won what with which hand, the hands that were shown; nothing for the rest.
   const over = table({ stage: 'waiting', turn: -1, result: [{ seat: 1, name: 'Bob', amount: 96, hand: 'Flush' }] });
-  assert.deepEqual(line(over, seat({ status: 'ready', hand: 'Flush' }), undefined), ['line.won.hand', 'won', 96, 'Flush']);
+  assert.deepEqual(line(over, seat({ status: 'ready', hand: 'Flush' }), undefined), ['line.won', 'won', 96, 'Flush']);
   assert.deepEqual(line({ ...over, result: [{ seat: 1, name: 'Bob', amount: 96 }] }, seat({ status: 'ready' }), undefined), ['line.won', 'won', 96, '']);
   assert.deepEqual(line(over, seat({ seat: 2, status: 'ready', hand: 'Two pair' }), undefined), ['line.hand', '', 0, 'Two pair']);
   assert.deepEqual(line(over, seat({ seat: 2, status: 'busted', stack: 0, hand: 'Two pair' }), undefined), ['status.busted', 'quiet', 0, '']);
-  assert.deepEqual(line(over, seat({ seat: 2, status: 'ready', stack: 25 }), undefined), ['line.blinds', 'quiet', 13, '']);
+  assert.equal(line(over, seat({ seat: 2, status: 'ready', stack: 25 }), undefined), null);
 });
 
 test('every line a plate can show has its words in both languages', () => {
@@ -261,19 +168,13 @@ test('every line a plate can show has its words in both languages', () => {
   const moves = [undefined, 'small_blind', 'big_blind', 'fold', 'check', 'call', 'bet', 'raise'];
   for (const status of statuses) for (const move of moves) for (const bet of [0, 7]) for (const stage of ['waiting', 'turn']) for (const turn of [0, 1])
     for (const hand of ['', 'Flush']) for (const result of [undefined, [{ seat: 0, amount: 5 }], [{ seat: 0, amount: 5, hand: 'Flush' }]]) for (const reconnect_in of [undefined, 9]) for (const in_hand of ['disconnected', 'left'].includes(status) ? [undefined, true] : [undefined]) {
-      const { key } = seatLine({ stage, turn, you: 0, blinds: [1, 2], result }, { seat: 0, name: 'Ann', stack: 9, bet, status, hand, reconnect_in, in_hand }, move);
+      const said = seatLine({ stage, turn, you: 0, blinds: [1, 2], result }, { seat: 0, name: 'Ann', stack: 9, bet, status, hand, reconnect_in, in_hand }, move);
+      if (!said) continue;
+      const { key } = said;
       for (const lang of ['en', 'zh']) assert.ok(translate(lang, key, { n: 5, hand: 'x' }) !== key && !/\{/.test(translate(lang, key, { n: 5, hand: 'x' })), `${lang} ${key}`);
     }
   assert.ok(isOut({ status: 'folded' }) && isOut({ status: 'busted' }) && !isOut({ status: 'active' }) && !isOut({ status: 'allin' }) && !isOut({ status: 'ready' }));
   assert.ok(isOut({ status: 'disconnected' }) && !isOut({ status: 'disconnected', in_hand: true }) && !isOut({ status: 'left', in_hand: true }));
-});
-
-test('a stack in big blinds is a whole number, or has one decimal when short', () => {
-  assert.equal(bigBlinds(200, 2), 100);
-  assert.equal(bigBlinds(1985, 10), 199);
-  assert.equal(bigBlinds(9, 2), 4.5);
-  assert.equal(bigBlinds(0, 2), 0);
-  assert.equal(bigBlinds(5, 0), 5);
 });
 
 test('raise sizes follow the pot and stay inside what the server allows', () => {
@@ -351,6 +252,74 @@ test('numbers and clocks', () => {
   assert.equal(formatSeconds(299.2), '5:00');
   assert.equal(formatSeconds(7), '0:07');
   assert.equal(formatSeconds(-3), '0:00');
+  assert.equal(money(1250), '$1,250');
+  assert.equal(signedMoney(40), '+$40');
+  assert.equal(signedMoney(-1500), '−$1,500');
+  assert.equal(signedMoney(0), '$0');
+  assert.equal(tableNumber(1), '#01');
+  assert.equal(tableNumber(127), '#127');
+  // A chat message's time, on this device's clock; an older server sends none.
+  const evening = new Date(2026, 11, 26, 21, 5, 42);
+  assert.equal(timeOfDay(Math.floor(evening / 1000)), '21:05');
+  assert.equal(timeOfDay(undefined), '');
+});
+
+test('a name always has the same portrait, and a bot is a robot', () => {
+  const names = ['Bryan', '小红', '阿强', 'Ann', 'Bob', 'Cid', 'Dora', 'Eve', '周五晚上的德州之王', '😀', 'Player 1', 'Player 2'];
+  for (const name of names) assert.deepEqual(portrait({ name }), portrait({ name }));
+  assert.equal(new Set(names.map((name) => portrait({ name }).markup)).size, names.length);
+  assert.notEqual(portrait({ name: 'RL 1', bot: true }).id, portrait({ name: 'RL 1' }).id);
+  assert.notEqual(portrait({ name: 'RL 1', bot: true }).markup, portrait({ name: 'RL 2', bot: true }).markup);
+  assert.ok(seedOf('') >= 0 && seedOf('') < 2 ** 32);
+  // All kinds of heads do turn up.
+  const many = new Set([...Array(300).keys()].map((i) => portrait({ name: 'Guest ' + i }).markup.replace(/face-\w+/g, '')));
+  assert.ok(many.size > 280);
+});
+
+test('a chosen portrait is the same whatever the name, and no two are alike', () => {
+  const chosen = Array.from({ length: FACES }, (_, i) => portrait({ name: 'Ann', face: i + 1 }));
+  assert.equal(FACES, 24);     // four rows of six; the server takes numbers up to 99
+  chosen.forEach((face, i) => assert.deepEqual(portrait({ name: '小红', face: i + 1 }), face));
+  assert.equal(new Set(chosen.map(({ id, markup }) => markup.replaceAll(id, ''))).size, FACES);
+  // A number this page does not know, or none: the name decides. A bot stays a robot.
+  for (const face of [0, -1, FACES + 1, 1.5, NaN, null, undefined]) assert.equal(portrait({ name: 'Ann', face }).id, portrait({ name: 'Ann' }).id);
+  assert.deepEqual(portrait({ name: 'RL 1', bot: true, face: 3 }), portrait({ name: 'RL 1', bot: true }));
+});
+
+test('a portrait is whole, and holds nothing of the name', () => {
+  const evil = '"><script>alert(1)</script>';
+  const asked = [evil, '', ...Array.from({ length: 200 }, (_, i) => 'N' + i)].flatMap((name) => [{ name }, { name, bot: true }]);
+  for (let face = 1; face <= FACES; face++) asked.push({ name: evil, face });
+  for (const who of asked) {
+    const { id, markup } = portrait(who), name = JSON.stringify(who);
+    assert.match(id, /^face-[bcp][0-9a-z]+$/);
+    assert.ok(markup.startsWith(`<symbol id="${id}" `) && markup.endsWith('</symbol>'));
+    assert.ok(!/script|alert|undefined|NaN|null|="[GL]"/.test(markup), name);
+    // Everything it refers to is in it, under an id of its own.
+    const ids = [...markup.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(new Set(ids).size, ids.length);
+    for (const own of ids) assert.ok(own.startsWith(id));
+    for (const [, used] of markup.matchAll(/url\(#([^)]+)\)/g)) assert.ok(ids.includes(used), used);
+    // As many tags closed as opened.
+    const open = (markup.match(/<[a-zA-Z][^>]*[^/]>/g) || []).length, closed = (markup.match(/<\//g) || []).length;
+    assert.equal(open, closed);
+  }
+});
+
+test('the page asks only for words, pictures and places that exist', () => {
+  const file = (name) => readFileSync(new URL('../' + name, import.meta.url), 'utf8');
+  const code = file('app.js'), page = file('index.html'), known = new Set(allKeys('en'));
+  const asked = [...code.matchAll(/\bt\('([a-z_.]+)'/g)].map((m) => m[1]).filter((key) => !key.endsWith('.') && !key.endsWith('_'));
+  assert.ok(asked.length > 100);
+  for (const key of asked) assert.ok(known.has(key), `the words "${key}"`);
+  const has = (id) => page.includes(`id="${id}"`);
+  for (const [, id] of code.matchAll(/\$\('([\w-]+)'\)/g)) assert.ok(has(id) || code.includes(`id: '${id}'`), `the element "${id}"`);
+  for (const [, id] of (code + page).matchAll(/(?:pic\('|href="#)(i-[\w-]+)/g)) assert.ok(has(id), `the picture "${id}"`);
+  // Two things kept under one name in the page's state would overwrite each other.
+  const state = code.slice(code.indexOf('const S = {'), code.indexOf('\n};', code.indexOf('const S = {')));
+  const kept = [...state.matchAll(/^  (\w+):/gm)].map((m) => m[1]);
+  assert.ok(kept.length > 30);
+  assert.deepEqual(kept.filter((name, i) => kept.indexOf(name) !== i), []);
 });
 
 test('both languages have every string, with the same placeholders', () => {
@@ -365,15 +334,15 @@ test('both languages have every string, with the same placeholders', () => {
 test('events are worded in either language', () => {
   const text = (lang, event) => eventPieces(lang, event).map((p) => (typeof p === 'string' ? p : '[' + p.cards.join(' ') + ']')).join('');
   const raise = { kind: 'raise', name: 'Bob', amount: 20, allin: false, text: 'Bob raises to 20' };
-  assert.equal(text('en', raise), 'Bob raises to 20');
-  assert.equal(text('zh', raise), 'Bob 加注到 20');
-  assert.equal(text('zh', { ...raise, allin: true }), 'Bob 加注到 20（全下）');
-  assert.equal(text('en', { kind: 'call', name: 'Al', amount: 8, allin: true }), 'Al calls 8 and is all-in');
+  assert.equal(text('en', raise), 'Bob raises to $20');
+  assert.equal(text('zh', raise), 'Bob 加注到 $20');
+  assert.equal(text('zh', { ...raise, allin: true }), 'Bob 加注到 $20（全下）');
+  assert.equal(text('en', { kind: 'call', name: 'Al', amount: 8, allin: true }), 'Al calls $8 and is all-in');
   assert.equal(text('zh', { kind: 'flop', cards: ['Qh', '8h', '4s'] }), '翻牌：[Qh 8h 4s]');
   assert.equal(text('en', { kind: 'show', name: 'Al', cards: ['As', 'Ad'], hand: 'One pair' }), 'Al shows [As Ad] — One pair');
   assert.equal(text('zh', { kind: 'show', name: 'Al', cards: ['As', 'Ad'], hand: 'One pair' }), 'Al 亮牌 [As Ad]，一对');
-  assert.equal(text('zh', { kind: 'win', name: 'Al', amount: 40, hand: 'Full house' }), 'Al 赢得 40（葫芦）');
-  assert.equal(text('zh', { kind: 'win', name: 'Al', amount: 3, hand: '' }), 'Al 赢得 3');
+  assert.equal(text('zh', { kind: 'win', name: 'Al', amount: 40, hand: 'Full house' }), 'Al 赢得 $40（葫芦）');
+  assert.equal(text('zh', { kind: 'win', name: 'Al', amount: 3, hand: '' }), 'Al 赢得 $3');
   assert.equal(text('zh', { kind: 'hand_start', hand: 7, name: 'Al' }), '第 7 手，庄家 Al');
   assert.equal(text('zh', { kind: 'joined', name: 'Al', next_hand: true }), 'Al 入座（下一手开始参与）');
   assert.equal(text('zh', { kind: 'fold', name: 'Al', reason: 'disconnected' }), 'Al 弃牌（掉线）');
@@ -387,10 +356,10 @@ test('events are worded in either language', () => {
   assert.equal(text('zh', { kind: 'host_taken', name: 'Al', from: 'Bo' }), 'Bo 没有反应，Al 接任房主');
   assert.equal(text('en', { kind: 'back', name: 'Al', next_hand: true }), 'Al is back (plays from the next hand)');
   assert.equal(text('zh', { kind: 'game_over', name: 'Al' }), 'Al 结束了牌局');
-  assert.equal(text('en', { kind: 'new_game', name: 'Al', amount: 200 }), 'Al started a new game: everyone has 200 chips');
+  assert.equal(text('en', { kind: 'new_game', name: 'Al', amount: 200 }), 'Al started a new game: everyone has $200');
   assert.equal(text('zh', { kind: 'hand_cancelled', hand: 4 }), '第 4 手作废，下注已退回');
-  assert.equal(text('zh', { kind: 'uncalled', name: 'Al', amount: 58 }), '没人跟注的 58 退回给 Al');
-  assert.equal(text('en', { kind: 'uncalled', name: 'Al', amount: 58 }), 'Uncalled bet of 58 returned to Al');
+  assert.equal(text('zh', { kind: 'uncalled', name: 'Al', amount: 58 }), '没人跟注的 $58 退回给 Al');
+  assert.equal(text('en', { kind: 'uncalled', name: 'Al', amount: 58 }), 'Uncalled bet of $58 returned to Al');
   assert.equal(text('zh', { kind: 'bot_added', name: 'RL 1', by: 'Al', style: 'rl' }), 'Al 添加了机器人 RL 1');
   assert.equal(text('en', { kind: 'bot_added', name: 'RL 1', by: 'Al', next_hand: true }),
                'Al added the bot RL 1 (plays from the next hand)');
@@ -436,8 +405,8 @@ test('the host, coming back and buying in again are worded', () => {
   assert.equal(eventKey({ kind: 'kicked', name: 'Bob', by: 'Ann' }), 'event.kicked.by');
   assert.equal(eventKey({ kind: 'returned', name: 'Bob', amount: 50, next_hand: true }), 'event.returned.next');
   assert.deepEqual(eventPieces('zh', { kind: 'returned', name: 'Bob', amount: 50, next_hand: false }),
-                   ['Bob 回来了，带着 50 筹码']);
-  assert.deepEqual(eventPieces('en', { kind: 'rebuy', name: 'Bob', amount: 200 }), ['Bob buys in again for 200 chips']);
+                   ['Bob 回来了，带着 $50']);
+  assert.deepEqual(eventPieces('en', { kind: 'rebuy', name: 'Bob', amount: 200 }), ['Bob buys in again for $200']);
   assert.deepEqual(eventPieces('zh', { kind: 'host', name: 'Ann' }), ['Ann 现在是房主：负责发牌和管理机器人']);
   assert.equal(errorText('zh', { code: 'not_host', message: 'only the host (Ann) can deal' }), '只有房主可以这样做。');
 });
