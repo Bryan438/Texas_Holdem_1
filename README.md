@@ -64,20 +64,22 @@ bots sit down from the command line:
 
 ```mermaid
 flowchart TD
-  W["Browsers (web/)"] -- "JSON over a WebSocket" --> B["transport, websocket<br/>a reading and a sending thread per client"]
-  T["Terminal client (TH_Client)<br/>and thbot"] -- "the same JSON over TCP, one line each" --> B
-  B -- "one message at a time, under one lock" --> L["lobby<br/>opens and closes tables, passwords"]
-  L --> C["table<br/>one game: the rules, turns, votes, chat"]
-  C -- "state, event, error:<br/>to each player what they may see" --> B
-  C --> D["deck_of_card, hand_evaluator,<br/>pot_calculator"]
-  C --> H["bot, equity, rl_policy<br/>the bots the server plays"]
-  C -- "finished hands" --> S["hands.jsonl, read by thstats"]
-  G["controller (main)<br/>options, console, a tick every 500 ms"] --> L
+  W["Browsers (web/)"] -- "JSON in a WebSocket" --> B["transport"]
+  T["TH_Client, thbot"] -- "JSON lines over TCP" --> B
+  B -- "one message<br/>at a time" --> L["lobby"]
+  L --> C["table"]
+  C -- "what each player<br/>may see" --> B
+  C --> D["cards, hands, pots"]
+  C --> H["bots"]
+  C --> S["finished hands:<br/>hands.jsonl"]
 ```
 
 - Every client speaks the [same protocol](docs/protocol.md): small JSON messages, in a WebSocket or
   one per line. After each change the table sends every player the whole state as that player may
   see it, so a page that was away for a moment is up to date with one message.
+- Each client has a reading and a sending thread of its own. What they read goes on to the lobby one
+  message at a time, under one lock, so the game itself never has to think about threads. Twice a
+  second the main program ticks, for the clocks and countdowns.
 - A table is a plain state machine. It knows nothing about sockets, and takes the time from a clock
   that the tests turn by hand.
 - Tables and chips live in memory only: when the server stops, they are gone. Finished hands are
