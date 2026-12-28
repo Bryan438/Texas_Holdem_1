@@ -6,7 +6,7 @@ WebSocket (`ws://host:8080/ws`), one per message.
 
 The start of a hand as the player Ann sees it (`->` is what Ann sends; the messages are shortened
 here):
-```jsonc
+```text
 {"type":"hello","lobby":true,"page":"70c79813493f", ...}
 {"type":"lobby","tables":[{"id":1,"name":"Main table","blinds":[1,2],"seats":1, ...}], ...}
 -> {"type":"join","name":"Ann"}
