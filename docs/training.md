@@ -15,6 +15,7 @@ All results are in big blinds won per 100 hands (bb/100) with a 95% interval.
 | os3b | os3 | 8 million | the exploiter of os3 as an opponent |
 | os3c | os3 | 10 million | the exploiters of os3 and os3b |
 | **os3d**, built in now | os3c | 10 million | the exploiters of os3c as well |
+| [os4](#os4-a-sparring-partner-that-imitates-slumbot) | os3d | 10 million | a network that imitates Slumbot as an opponent; no better, so not built in |
 
 ## The first network
 
@@ -360,16 +361,20 @@ their statistics afresh, seeds 5 and 6), the others 2,000:
 | we folded | 325 hands, -2029 | 409, -3199 | 341, -2329 | 398, -2652 | 1480, -9749 |
 
 - os3d loses to Slumbot by 36 ± 43 over 8,000 hands. Its first 2,000 (+10 ± 97) were lucky:
-  the 6,000 after them lost 51 ± 47. That is about 100 bb/100 better than os2, but no better
-  than `equity` (-37 ± 37): training stopped Slumbot from exploiting it, and has not yet
-  found anything that beats Slumbot's play.
-- The gain is at the showdown. Its bets are no longer called by better hands: about even
-  over 1,156 such showdowns (-0.1 bb each), where os2 lost 7 bb each. Calling Slumbot's bets
-  is the leak that is left: -6.1 bb each over 1,287 calls (os2: -13.5). It bluffs less, so
-  Slumbot folds less (half the hands against 56% for os2).
-- It never folded before the flop in 8,000 hands (every small blind played, 50% raised).
-  Slumbot's raises are nearly all min-raises, so the price is low, but it may be what puts
-  os3d in so many spots after the flop where it has to call or give up.
+  the 6,000 after them lost 51 ± 47. With the luck of the cards
+  [taken off](#taking-the-luck-of-the-cards-off) it is 46 ± 34: a clear loss, and no better
+  than `equity`. It is probably better than os2 against Slumbot, but a difference of 96 ± 105
+  does not prove it.
+- Its bets are no longer called by better hands: about even over 1,156 such showdowns
+  (-0.1 bb each), where os2 lost 7 bb each. It bluffs less, so Slumbot folds less (half the
+  hands against 56% for os2).
+- Calling Slumbot's bets looks like the leak in the table (-6.1 bb each over 1,287 calls), and
+  this page used to say so, but it is not one: most of those chips were in the pot already.
+  In the same hands, folding to the last bet would have lost 7.8 bb each.
+- It hardly ever folds before the flop: 13 times in 8,000 hands (every small blind played,
+  50% raised). Slumbot's raises are nearly all min-raises, so the price is low. On the
+  button the weaker half of its hands may lose a little more than folding them would, but
+  2,000 such hands do not show it (-0.5 ± 0.7 bb each).
 - os3 alone was not enough: it stopped calling (89 calls to showdown against 228) but bet
   into Slumbot's calls with weak hands (-3,660). Plugging one hole opened another each round
   (folds too much, bluffs too much); adding every exploiter to the pool, both kinds at once,
@@ -378,3 +383,106 @@ their statistics afresh, seeds 5 and 6), the others 2,000:
   exploiter; it ties os1. It wins less than os2 from lg1 (+70 against +190), which plays
   looser. Its statistics now help against fast cons (+720 with, +689 without), where os2's
   hurt (+510 against +642).
+
+## Taking the luck of the cards off
+
+Most of the error in the results against Slumbot is the deal. The logs hold both players'
+cards, so a good part of that luck can be measured. For every hand: how strong the two
+starting hands were compared with the average, and for the flop, the turn and the river how
+much the new cards changed our chance of winning, times the pot at that moment. In the long
+run these add up to nothing however either side plays, so taking a multiple of them off the
+result makes the error smaller and leaves the average alone. The multiples come from a
+regression over the same hands: about 3.2, 2.7 and 1.9 for the flop, turn and river, more
+than 1 because good cards also win what goes into the pot later.
+
+| Against Slumbot, bb/100 | Hands | Result | Luck of the cards off |
+|---|---|---|---|
+| os3d | 8,000 | -36.1 ± 43.0 | **-46.4 ± 33.8** |
+| [os4](#os4-a-sparring-partner-that-imitates-slumbot) | 10,002 | -55.9 ± 41.6 | -58.2 ± 32.1 |
+| os3c | 2,000 | -37.6 ± 89.4 | -35.0 ± 69.8 |
+| os3 | 2,000 | -101.7 ± 109.8 | -60.7 ± 94.0 |
+| os2 | 2,000 | -131.9 ± 95.8 | -118.1 ± 80.7 |
+| os2, statistics off | 2,000 | -223.4 ± 129.8 | -193.7 ± 105.4 |
+| `equity` | 2,000 | -36.6 ± 36.5 | -23.0 ± 21.5 |
+
+The same error now takes nearly 40% fewer hands (±34 after 8,000 instead of 12,800).
+
+## os4: a sparring partner that imitates Slumbot
+
+More of the same training had stopped paying: from os2 to os3d the training result of a run
+no longer rose between its start and its end. What the pool lacked was an opponent that plays
+like Slumbot, and the logs contain one: 18,000 hands with Slumbot's cards, in which it made
+60,502 decisions.
+
+The imitator (`models/slumbot-clone.txt`) sees the 37 numbers about the spot, not the
+statistics, has two layers of 96, and learned in about ten seconds to give the move Slumbot
+made. That works because Slumbot nearly always bets half the pot or the pot, two of our own
+five moves. In hands it has not seen it names Slumbot's move 76% of the time. It is weaker
+than Slumbot and knows only heads-up play (it wins 81 from `calling`, where os3d wins 2,400),
+so it is not a bot to put at a table. But os2, os3, os3c and os3d all lose to it at 200 big
+blinds.
+
+os4 trained on from os3d with the imitator as about a quarter of its opponents, in 13 minutes.
+`os4-trial` is a first try of 3 million decisions:
+
+```bash
+C=models/slumbot-clone.txt; A=$C; for i in {2..14}; do A=$A,$C; done
+.venv/bin/python train.py --self-play --start-from models/os3d.pt \
+    --pool-anchor $A,models/os4-trial.txt,models/os3d.txt,models/os3c.txt,models/os3.txt,models/os2.txt,models/os1.txt,models/exploit-os3.txt,models/exploit2-os3.txt,models/exploit-os3b.txt,models/exploit2-os3b.txt,models/exploit1-os3c.txt,models/exploit2-os3c.txt,models/exploit-os1.txt,models/exploit-mix2.txt \
+    --pool-dir models/pool-os4 --opponents equity:3,rules:1,calling:1,random:1,bluff:1,reader:1,lag:2,rl:18 \
+    --players 2,2,2,2,2,2,3,4,6 --session 200 --switch 25 --con 15 --chips 200,400 \
+    --total-timesteps 10000000 --learning-rate 2e-4 --out models/os4
+```
+
+| Heads-up, bb/100 | os4 | os3d (built in) |
+|---|---|---|
+| **vs Slumbot** (os4 10,002 hands, os3d 8,000) | **-55.9 ± 41.6** | -36.1 ± 43.0 |
+| the same, luck of the cards off | **-58.2 ± 32.1** | -46.4 ± 33.8 |
+| vs the imitator, 200 big blinds | +17.0 ± 11.7 | -14.2 ± 7.9 |
+| vs the imitator, 100 big blinds | +8.4 ± 11.6 | -9.7 ± 8.5 |
+| vs a bigger imitator (256 a layer) it never trained against, 200 big blinds | +18.6 ± 15.8 | -16.5 ± 10.9 |
+| vs both, taught os4's hands against Slumbot as well, 200 big blinds | -3.4 ± 7.7 | -25.1 ± 7.3 |
+| vs os3d | +53.2 ± 22.0 | |
+| vs os3d, 200 big blinds | +2.3 ± 30.1 | |
+| what its own exploiters win (seeds 1, 2) | -49, -39 (they lose) | -40, -29 (they lose) |
+| vs os2 | +124.3 ± 22.8 | +104.9 ± 19.0 |
+| vs os2, 200 big blinds | +152.3 ± 32.5 | +149.8 ± 24.9 |
+| vs os1 | +119.2 ± 25.9 | +4.9 ± 24.9 |
+| vs mix2 | +212.7 ± 11.6 | +173.0 ± 9.7 |
+| vs lg1 | +25.8 ± 15.1 | +69.6 ± 13.6 |
+| vs `equity` | +50.8 ± 8.1 | +60.0 ± 7.2 |
+| vs `rules` | +41.0 ± 5.7 | +47.8 ± 5.4 |
+| vs `lag` | +112.6 ± 20.3 | +110.6 ± 18.4 |
+| vs `lag`, 200 big blinds | +146.3 ± 27.2 | +106.7 ± 23.1 |
+| vs `reader` | +121.2 ± 20.9 | +103.1 ± 18.8 |
+| con every 50: the bluffing hands | +822.3 ± 54.9 | +719.9 ± 52.6 |
+| the same, statistics off | +626.1 ± 48.4 | +689.1 ± 51.2 |
+| vs `random` | +946.8 ± 77.4 | +978.1 ± 75.5 |
+| at a table with `equity`, `rules` and `calling` | +2055.2 ± 123.7 | +2050.5 ± 123.9 |
+
+How the hands against Slumbot ended:
+
+| Share of the hands, bb/100 | os3d | os4 | Change |
+|---|---|---|---|
+| Slumbot folded | 51%, +184.7 | 60%, +223.0 | +38 ± 13 |
+| we bet last, Slumbot called | 14%, -1.4 | 13%, -48.7 | -47 ± 33 |
+| Slumbot bet last, we called | 16%, -97.5 | 8%, -75.4 | +22 ± 46 |
+| we folded | 19%, -121.9 | 19%, -154.8 | -33 ± 13 |
+
+- os4 is **not better against Slumbot**: the difference is -12 ± 47 with the luck of the cards
+  off. A gain of up to 35 could hide in that error, but nothing points to one, so os3d stays
+  built in.
+- It plays another style, not a better one. It raises its first move on the button 77% of the
+  time (os3d 48%) and 43% in the big blind (9%). Slumbot folds more often, but os4's called
+  bets now lose 3.8 bb each (os3d's 0.1) and it gives up bigger pots.
+- Part of what it learned were gaps in the imitator. On average the imitator had Slumbot
+  right: in these new hands it names 79% of the moves, and it folds, calls and bets about as
+  often as Slumbot in every kind of spot. But taught these hands as well, it no longer loses
+  to os4: +17.6 ± 9.4 for os4 becomes -3.4 ± 7.7 (both sizes together).
+- Among our own networks os4 beats os3d at 100 big blinds and is even with it at 200. Its
+  exploiters find nothing. One result is clearly worse: it wins 26 from lg1, which plays
+  loosely, instead of 70. The others are better or within the error.
+- Another round could use the imitator that knows os4's hands, and so on, each time closing
+  the gaps the last network found. The measuring is what limits this: 10,000 hands take two
+  and a half hours, and comparing two networks played that long shows a difference only if it
+  is above about 45.
