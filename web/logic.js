@@ -50,13 +50,20 @@ export function seatPlaces(you, count, narrow = false) {
   return [...Array(n).keys()].map((seat) => round[(((seat - Math.max(0, you)) % n) + n) % n % round.length]);
 }
 
+// Is anybody left who could answer a raise? Not when all the others still in the
+// hand are all-in: what goes beyond their chips would only come back.
+function someoneCanAnswer(state) {
+  return (state.seats || []).some((seat, i) => i !== state.you && seat.stack > 0 &&
+                                               (seat.status === 'active' || Boolean(seat.in_hand)));
+}
+
 // The raise sizes offered on the viewer's turn, as "raise to" totals for this
-// round. Null when raising is not allowed.
+// round. Null when raising is not allowed, or pointless.
 //   half: call, then add half of what the pot is after calling
 //   pot:  call, then add all of it
 export function raiseSizes(state) {
   const range = state && state.actions && state.actions.raise;
-  if (!range) return null;
+  if (!range || !someoneCanAnswer(state)) return null;
   const clamp = (to) => Math.max(range.min, Math.min(range.max, Math.round(to)));
   const afterCall = state.pot + (state.actions.call || 0);
   return {
@@ -169,11 +176,29 @@ export function screenStaysOn(state, now, played) {
 
 // Is the connection still alive? A phone that went from Wi-Fi to 4G can hold a
 // dead one without being told. 'ask' = have the server say something, 'lost' =
-// it did not: connect again. Times in ms; `asked` is when we last asked.
-export function connectionCheck({ now, open, started, heard, asked }) {
-  if (!open) return now - started >= 10000 ? 'lost' : 'ok';
-  if (asked > heard) return now - asked >= 5000 ? 'lost' : 'ok';
-  return now - heard >= 15000 ? 'ask' : 'ok';
+// it did not: connect again. Times in ms:
+//   asked   when we last asked
+//   sent    when something else was last sent, which should bring an answer
+//   back    the page has just come back into view, or the network has changed:
+//           most likely it is dead, and the player is waiting
+export function connectionCheck({ now, open, started, heard, asked, sent = 0, back = false }) {
+  if (!open) return now - started >= (back ? 2000 : 10000) ? 'lost' : 'ok';
+  if (asked > heard) return now - asked >= (back ? 2000 : 5000) ? 'lost' : 'ok';
+  return now - heard >= 10000 || (sent > heard && now - sent >= 1500) ? 'ask' : 'ok';
+}
+
+// How long to wait before the next try to connect (ms), after so many that came
+// to nothing. The first one goes at once: most interruptions are over by then.
+export const retryAfter = (tries) => [0, 1000, 2000, 3000][tries] ?? 5000;
+
+// Which of the messages we sent never reached the table?
+//   sent          what we sent and have not seen since, oldest first
+//   before, now   the chat as we had it, and as the table has it (of late: it
+//                 keeps only so many lines)
+export function neverArrived(sent, before, now, name) {
+  const since = now.length > 0 ? now[0].at : 0;
+  const times = (chat, text) => chat.filter((m) => m.name === name && m.text === text && !(m.at < since)).length;
+  return sent.filter((text) => times(now, text) <= times(before, text));
 }
 
 export function clampRaise(value, range) {
@@ -186,7 +211,7 @@ export function clampRaise(value, range) {
 // reset then and left alone otherwise.
 export function decisionKey(state) {
   if (!state || !state.actions) return '';
-  const raise = state.actions.raise;
+  const raise = raiseSizes(state);
   return [state.hand, state.stage, state.current_bet, state.actions.call,
           raise ? raise.min : '-', raise ? raise.max : '-'].join('|');
 }

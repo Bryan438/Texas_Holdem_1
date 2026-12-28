@@ -67,6 +67,9 @@ class transport: public sender{
     int start_web_server(int port, const std::string& root);
     bool start_web_with_thread(int port, const std::string& root);
     void set_web_root(const std::string& root){ web_root = root; }
+    // Which version of the web page the files in `root` are: a few letters and
+    // digits that are different as soon as one of the files is. "" without files.
+    static std::string page_version(const std::string& root);
     // One browser connection: answers a file request, or becomes a WebSocket.
     void serve_http(int client_socket);
 

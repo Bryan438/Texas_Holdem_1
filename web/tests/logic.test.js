@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { cardParts, seatPlaces, lastMoves, seatLine, isOut, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet, boardOn,
-         formatChips, formatSeconds, money, signedMoney, tableNumber, timeOfDay, toCall, connectionCheck, namedAfter, screenStaysOn,
+         formatChips, formatSeconds, money, signedMoney, tableNumber, timeOfDay, toCall, connectionCheck, retryAfter, neverArrived, namedAfter, screenStaysOn,
          cardsOnLeaving, tableKey, withSecret } from '../logic.js';
 import { LANGUAGES, translate, handName, eventKey, eventPieces, errorText, allKeys } from '../i18n.js';
 import { portrait, seedOf, FACES } from '../avatar.js';
@@ -208,16 +208,17 @@ test('every line a plate can show has its words in both languages', () => {
 });
 
 test('raise sizes follow the pot and stay inside what the server allows', () => {
+  const you = 0, seats = [{ status: 'active', stack: 190 }, { status: 'active', stack: 80 }];
   // 20 in the pot, nobody has bet: half pot is 10, pot is 20.
-  let state = { pot: 20, current_bet: 0, actions: { check: true, call: 0, raise: { min: 2, max: 190 } } };
+  let state = { you, seats, pot: 20, current_bet: 0, actions: { check: true, call: 0, raise: { min: 2, max: 190 } } };
   assert.deepEqual(raiseSizes(state), { min: 2, max: 190, half: 10, pot: 20 });
   // Facing a bet of 10 into 20 (pot is now 30): a pot-sized raise calls 10 and adds 40.
-  state = { pot: 30, current_bet: 10, actions: { check: false, call: 10, raise: { min: 20, max: 190 } } };
+  state = { you, seats, pot: 30, current_bet: 10, actions: { check: false, call: 10, raise: { min: 20, max: 190 } } };
   assert.deepEqual(raiseSizes(state), { min: 20, max: 190, half: 30, pot: 50 });
   // A short stack: everything is capped at all-in.
-  state = { pot: 100, current_bet: 0, actions: { check: true, call: 0, raise: { min: 2, max: 30 } } };
+  state = { you, seats, pot: 100, current_bet: 0, actions: { check: true, call: 0, raise: { min: 2, max: 30 } } };
   assert.deepEqual(raiseSizes(state), { min: 2, max: 30, half: 30, pot: 30 });
-  assert.equal(raiseSizes({ pot: 100, current_bet: 50, actions: { call: 50, raise: null } }), null);
+  assert.equal(raiseSizes({ you, seats, pot: 100, current_bet: 50, actions: { call: 50, raise: null } }), null);
   assert.equal(raiseSizes({ pot: 100 }), null);
 
   const range = { min: 4, max: 60 };
@@ -226,6 +227,16 @@ test('raise sizes follow the pot and stay inside what the server allows', () => 
   assert.equal(clampRaise(999, range), 60);
   assert.equal(clampRaise('abc', range), 4);
   assert.equal(clampRaise(12.6, range), 13);
+});
+
+test('nobody is asked for a raise that no one could answer', () => {
+  const against = (...others) => raiseSizes({ you: 1, pot: 90, current_bet: 60, actions: { check: false, call: 50, raise: { min: 110, max: 180 } },
+                                              seats: [others[0], { status: 'active', stack: 170 }, ...others.slice(1)] });
+  assert.equal(against({ status: 'allin', stack: 0 }), null);
+  assert.equal(against({ status: 'allin', stack: 0 }, { status: 'folded', stack: 300 }, { status: 'busted', stack: 0 }), null);
+  assert.ok(against({ status: 'allin', stack: 0 }, { status: 'active', stack: 20 }));
+  assert.ok(against({ status: 'disconnected', stack: 40, in_hand: true }));       // may be back in a moment
+  assert.equal(against({ status: 'disconnected', stack: 40 }), null);             // folded already
 });
 
 test('what there is left to call, on your turn and before it', () => {
@@ -246,9 +257,12 @@ test('what there is left to call, on your turn and before it', () => {
 });
 
 test('a new decision is told apart from the same one sent again', () => {
-  const state = { hand: 3, stage: 'flop', current_bet: 10, actions: { call: 10, raise: { min: 20, max: 190 } } };
+  const seats = [{ status: 'active', stack: 190 }, { status: 'active', stack: 80 }, { status: 'allin', stack: 0 }];
+  const state = { hand: 3, stage: 'flop', you: 0, seats, current_bet: 10, actions: { call: 10, raise: { min: 20, max: 190 } } };
   const key = decisionKey(state);
   assert.equal(decisionKey({ ...state, pot: 99 }), key);          // someone else's news
+  assert.equal(decisionKey({ ...state, seats: [...seats, { status: 'sitting_out', stack: 200 }] }), key);
+  assert.notEqual(decisionKey({ ...state, seats: [seats[0], { status: 'folded', stack: 80 }, seats[2]] }), key);   // no use raising now
   assert.notEqual(decisionKey({ ...state, current_bet: 30 }), key);
   assert.notEqual(decisionKey({ ...state, stage: 'turn' }), key);
   assert.equal(decisionKey({ hand: 3, stage: 'flop' }), '');
@@ -436,6 +450,7 @@ test('leaving, removal and votes are worded', () => {
 test('the host, coming back and buying in again are worded', () => {
   assert.equal(eventKey({ kind: 'kicked', name: 'Bob' }), 'event.kicked');
   assert.equal(eventKey({ kind: 'kicked', name: 'Bob', by: 'Ann' }), 'event.kicked.by');
+  assert.deepEqual(eventPieces('en', { kind: 'unkicked', name: 'Bob', by: 'Ann' }), ['Bob may sit down here again, says Ann']);
   assert.equal(eventKey({ kind: 'returned', name: 'Bob', amount: 50, next_hand: true }), 'event.returned.next');
   assert.deepEqual(eventPieces('zh', { kind: 'returned', name: 'Bob', amount: 50, next_hand: false }),
                    ['Bob 回来了，带着 $50']);
@@ -446,11 +461,38 @@ test('the host, coming back and buying in again are worded', () => {
 
 test('a dead connection is noticed by asking the server', () => {
   const at = (now, more) => connectionCheck({ now, open: true, started: 0, heard: 0, asked: 0, ...more });
-  assert.equal(at(100000, { heard: 90000 }), 'ok');                       // heard from it lately
-  assert.equal(at(105000, { heard: 90000 }), 'ask');                      // quiet for 15 s
-  assert.equal(at(109000, { heard: 90000, asked: 105000 }), 'ok');        // give it a moment
-  assert.equal(at(110000, { heard: 90000, asked: 105000 }), 'lost');      // no answer in 5 s
-  assert.equal(at(110000, { heard: 105100, asked: 105000 }), 'ok');       // it answered
+  assert.equal(at(99000, { heard: 90000 }), 'ok');                        // heard from it lately
+  assert.equal(at(100000, { heard: 90000 }), 'ask');                      // quiet for 10 s
+  assert.equal(at(104000, { heard: 90000, asked: 100000 }), 'ok');        // give it a moment
+  assert.equal(at(105000, { heard: 90000, asked: 100000 }), 'lost');      // no answer in 5 s
+  assert.equal(at(105000, { heard: 100100, asked: 100000 }), 'ok');       // it answered
   assert.equal(at(9000, { open: false }), 'ok');                          // still connecting
   assert.equal(at(10000, { open: false }), 'lost');
+  // Something was pressed, and nothing has come of it.
+  assert.equal(at(96400, { heard: 90000, sent: 95000 }), 'ok');
+  assert.equal(at(96500, { heard: 90000, sent: 95000 }), 'ask');
+  assert.equal(at(96500, { heard: 95200, sent: 95000 }), 'ok');
+  // Back from a locked screen: whoever looks at the page now is waiting.
+  assert.equal(at(96900, { heard: 90000, asked: 95000, back: true }), 'ok');
+  assert.equal(at(97000, { heard: 90000, asked: 95000, back: true }), 'lost');
+  assert.equal(at(2000, { open: false, back: true }), 'lost');
+});
+
+test('after an interruption the page tries again at once, then less and less often', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 50].map(retryAfter), [0, 1000, 2000, 3000, 5000, 5000, 5000]);
+});
+
+test('what was said as the connection broke off is found again', () => {
+  const said = (name, text, at) => ({ name, text, at });
+  const before = [said('Ann', 'hi', 10), said('Bob', 'hi', 11)];
+  assert.deepEqual(neverArrived(['well'], before, before, 'Ann'), ['well']);
+  assert.deepEqual(neverArrived(['well'], before, [...before, said('Ann', 'well', 20)], 'Ann'), []);
+  assert.deepEqual(neverArrived(['well'], before, [...before, said('Bob', 'well', 20)], 'Ann'), ['well']);
+  // The same words as before count once more.
+  assert.deepEqual(neverArrived(['hi'], before, before, 'Ann'), ['hi']);
+  assert.deepEqual(neverArrived(['hi'], before, [...before, said('Ann', 'hi', 20)], 'Ann'), []);
+  // The table does not keep every line: older ones do not count on either side.
+  assert.deepEqual(neverArrived(['hi'], before, [said('Bob', 'hi', 11), said('Ann', 'hi', 20)], 'Ann'), []);
+  assert.deepEqual(neverArrived(['hi'], [], [], 'Ann'), ['hi']);
+  assert.deepEqual(neverArrived([], before, [], 'Ann'), []);
 });

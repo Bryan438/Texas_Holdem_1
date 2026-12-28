@@ -5,6 +5,7 @@
 #include "test_framework.h"
 #include "table_harness.h"
 #include "lobby.h"
+#include "text.h"
 
 namespace {
 
@@ -49,6 +50,20 @@ struct hall{
     if(table > 0) msg["table"] = table;
     if(!password.empty()) msg["password"] = password;
     send(c, msg);
+  }
+  // Seconds in which nobody does anything, as the server lives through them.
+  void wait(int seconds){
+    l.tick();
+    now += seconds * 1000LL;
+    l.tick();
+  }
+  // Ann (connection 1) and Bob (2) sit down there and play a hand: Ann, who is
+  // first to act, folds, so that Bob has a chip more than she.
+  void play_a_hand(int table){
+    join(1, "Ann", table);
+    join(2, "Bob", table);
+    send(1, {{"type", "start"}});
+    send(l.find(table)->get_turn() == 0 ? 1 : 2, {{"type", "action"}, {"action", "fold"}});
   }
 };
 
@@ -194,6 +209,48 @@ TEST(names_and_passwords_may_be_chinese){
   CHECK(h.error_code(2) == "name_invalid");
   h.join(2, "  Zo\u00eb  ");
   CHECK(h.last(2, "welcome").value("name", "") == "Zo\u00eb");
+}
+
+// What nobody can see is not part of a name.
+TEST(names_hold_only_what_can_be_seen){
+  auto cleaned = [](std::string name){ return clean_name(name) ? name : "(refused)"; };
+  CHECK(cleaned("Bob\u200b") == "Bob");                // a space of no width
+  CHECK(cleaned("\ufeffB\u00ado\u2060b") == "Bob");
+  CHECK(cleaned("Bob\u202e") == "Bob");                // would turn round what is written after it
+  CHECK(cleaned(" Bob \u3000\u00a0 Ray ") == "Bob Ray");
+  for(const char* nothing : {"", "  ", "\u200b", "\u3000", "\u2800", "\u3164", "\u200d\ufe0f"}){
+    CHECK(cleaned(nothing) == "(refused)");
+  }
+  CHECK(cleaned("a\tb") == "(refused)");
+  // Whole characters go through as they are, those made of several parts too.
+  for(const char* name : {"\u5f20\u4f1f", "Zo\u00eb", "\u2764\ufe0f", "\U0001f468\u200d\U0001f469\u200d\U0001f467", "O'Neil"}){
+    CHECK(cleaned(name) == name);
+  }
+}
+
+// Two players who look the same to everybody else: which one is it?
+TEST(nobody_can_sit_down_under_a_name_that_looks_like_somebody_elses){
+  hall h;
+  for(int c = 1; c <= 9; c++) h.connect(c);
+  h.join(1, "Bob");
+  std::string token = h.last(1, "welcome").value("token", "");
+  int c = 2;
+  for(const char* name : {"Bob\u200b", "Bob\u200d", "B\u043eb", "\u0412ob", " Bob\u3000"}){
+    h.join(c, name);
+    CHECK(h.error_code(c) == "name_taken" || h.error_code(c) == "name_reserved");
+    CHECK_EQ(h.l.table_of(c), -1);
+    c++;
+  }
+  h.join(7, "bob");                                    // looks different: fine
+  CHECK_EQ(h.l.table_of(7), lobby::MAIN);
+  h.join(8, "B0b");
+  CHECK_EQ(h.l.table_of(8), lobby::MAIN);
+  // The same after Bob has got up: his chips wait under that name.
+  h.send(1, {{"type", "leave"}});
+  h.join(9, "B\u043eb");
+  CHECK(h.error_code(9) == "name_left");
+  h.send(1, {{"type", "join"}, {"name", "Bob\u200b"}, {"token", token}});
+  CHECK(h.last(1, "welcome").value("name", "") == "Bob");   // and it is his, however he types it
 }
 
 TEST(one_visitor_cannot_take_up_the_lobby){
@@ -390,30 +447,353 @@ TEST(the_host_kicking_sends_the_player_back_to_the_lobby){
   CHECK(!h.last(2, "lobby").is_null());
 }
 
-TEST(an_empty_table_closes_after_ten_minutes_but_not_the_main_one){
+// Someone the host sent away comes back the way people do: at once, with another
+// name, from another browser, with the password they know.
+TEST(whoever_was_sent_away_stays_out_until_the_host_lets_them_back){
   hall h;
+  h.connect(1, "1.1.1.1");
+  h.connect(2, "2.2.2.2");
+  int id = h.create(1, {{"password", "owl"}});
+  auto sit = [&](int c, const std::string& name, const std::string& device, const std::string& token){
+    h.send(c, {{"type", "join"}, {"table", id}, {"name", name}, {"password", "owl"}, {"device", device}, {"token", token}});
+    return h.l.table_of(c) == id;
+  };
+  CHECK(sit(1, "Ann", "a", ""));
+  CHECK(sit(2, "Bob", "b", ""));
+  std::string token = h.last(2, "welcome").value("token", "");
+  h.send(1, {{"type", "kick"}, {"seat", 1}});
+  CHECK(!sit(2, "Bob", "b", token));
+  CHECK(h.error_code(2) == "removed");
+  CHECK(!sit(2, "Rob", "b", ""));                  // another name
+  CHECK(h.error_code(2) == "removed");
+  CHECK(!sit(2, "Rob", "", ""));                   // another browser, from the same place
+  CHECK(h.error_code(2) == "removed");
+  h.connect(3, "3.3.3.3");
+  CHECK(!sit(3, "Rob", "b", ""));                  // the same browser, from another place
+  CHECK(!sit(3, "Bob", "", token));
+  CHECK(h.error_code(3) == "removed");
+  h.send(3, {{"type", "join"}, {"table", id}, {"name", "Bob"}, {"token", token}});
+  CHECK(h.error_code(3) == "removed");             // not: "this table needs a password"
+  // Where they say they come from themselves does not count.
+  h.send(2, {{"type", "join"}, {"table", id}, {"name", "Rob"}, {"password", "owl"}, {"from", "9.9.9.9"}});
+  CHECK(h.error_code(2) == "removed");
+  CHECK(sit(3, "Cho", "c", ""));                   // somebody else altogether
+  h.send(3, {{"type", "leave"}});
+  CHECK(!sit(3, "Cho", "b", h.last(3, "welcome").value("token", "")));   // a name kept ready does not help
+  CHECK(h.error_code(3) == "removed");
+  CHECK(sit(3, "Cho", "c", h.last(3, "welcome").value("token", "")));
+  h.join(2, "Bob", lobby::MAIN);
+  CHECK_EQ(h.l.table_of(2), lobby::MAIN);          // only that one table
+  h.send(2, {{"type", "leave"}});
+
+  h.send(3, {{"type", "unkick"}, {"name", "Bob"}});
+  CHECK(h.error_code(3) == "not_host");
+  h.send(1, {{"type", "unkick"}, {"name", "Bob"}});
+  CHECK(sit(2, "Bob", "b", token));
+}
+
+// Friends in one room have one address: sending one of them away must not keep
+// out the others.
+TEST(sending_someone_away_does_not_keep_out_the_people_beside_them){
+  hall h;
+  h.connect(1, "1.1.1.1");
+  h.connect(2, "1.1.1.1");
+  h.connect(3, "1.1.1.1");
+  h.join(1, "Ann");
+  h.join(2, "Bob");
+  h.send(1, {{"type", "kick"}, {"seat", 1}});
+  h.join(3, "Cho");
+  CHECK_EQ(h.l.table_of(3), lobby::MAIN);
+  // Dee is alone where she is. The one beside her had a seat already, and
+  // comes back to it although her address is kept out from now on.
+  h.connect(4, "4.4.4.4");
+  h.join(4, "Dee");
+  h.send(1, {{"type", "kick"}, {"seat", 2}});
+  h.connect(5, "4.4.4.4");
+  h.join(5, "Eva");
+  CHECK(h.error_code(5) == "removed");
+  std::string cho = h.last(3, "welcome").value("token", "");
+  h.l.on_disconnect(3);
+  h.connect(6, "4.4.4.4");
+  h.send(6, {{"type", "join"}, {"name", "Cho"}, {"token", cho}});
+  CHECK_EQ(h.l.table_of(6), lobby::MAIN);
+}
+
+// Whoever is host while they are away must not lock them out of their own table.
+TEST(whoever_opened_a_table_always_gets_back_to_it){
+  hall h;
+  h.connect(1);
+  h.connect(2);
+  h.connect(3);
+  int id = h.create(1);
+  std::string key = h.last(1, "table_created").value("key", "");
+  h.join(1, "Ann", id);
+  h.join(2, "Mal", id);
+  h.join(3, "Bob", id);
+  std::string ann = h.last(1, "welcome").value("token", ""), bob = h.last(3, "welcome").value("token", "");
+  h.send(1, {{"type", "leave"}});                  // the host is Mal now
+  h.send(1, {{"type", "join"}, {"table", id}, {"name", "Ann"}, {"token", ann}});
+  for(int seat : {2, 1}) h.send(2, {{"type", "kick"}, {"seat", seat}});
+  CHECK_EQ(h.l.table_of(1), -1);
+  CHECK_EQ(h.last(2, "state")["removed"].size(), 2);
+  auto back = [&](int c, const std::string& name, const std::string& token, const std::string& with){
+    h.send(c, {{"type", "join"}, {"table", id}, {"name", name}, {"token", token}, {"key", with}});
+    return h.l.table_of(c) == id;
+  };
+  CHECK(!back(1, "Ann", ann, "a guess"));
+  CHECK(!back(1, "Ann", ann, ""));
+  CHECK(back(1, "Ann", ann, key));
+  CHECK(!back(3, "Bob", bob, ""));                 // it lets in nobody else
+  CHECK(h.last(2, "state")["removed"] == json::array({"Bob"}));
+}
+
+// The main table is nobody's own. With its host gone there would be no one left
+// to let the others back.
+TEST(the_main_table_keeps_nobody_out_once_its_people_have_gone){
+  hall h;
+  h.connect(1, "1.1.1.1");
+  h.connect(2, "2.2.2.2");
+  h.join(1, "Mal");
+  h.join(2, "Bob");
+  std::string token = h.last(2, "welcome").value("token", "");
+  h.send(1, {{"type", "kick"}, {"seat", 1}});
+  h.send(2, {{"type", "join"}, {"name", "Bob"}, {"token", token}});
+  CHECK(h.error_code(2) == "removed");
+  h.l.on_disconnect(1);
+  h.send(2, {{"type", "join"}, {"name", "Bob"}, {"token", token}});
+  CHECK_EQ(h.l.table_of(2), -1);                   // Mal may be back in a moment
+  h.wait(600);                                     // but has given up the seat now
+  h.send(2, {{"type", "join"}, {"name", "Bob"}, {"token", token}});
+  CHECK_EQ(h.l.table_of(2), lobby::MAIN);
+  CHECK(!h.last(2, "state").contains("removed"));
+}
+
+// Two people playing in one browser, or one trying it out with two tabs.
+TEST(sending_away_someone_in_the_same_browser_does_not_keep_out_the_host){
+  hall h;
+  h.connect(1, "1.1.1.1");
+  h.connect(2, "1.1.1.1");
+  int id = h.create(1);
+  h.send(1, {{"type", "join"}, {"table", id}, {"name", "Ann"}, {"device", "d"}});
+  h.send(2, {{"type", "join"}, {"table", id}, {"name", "Bob"}, {"device", "d"}});
+  h.send(1, {{"type", "kick"}, {"seat", 1}});
+  h.send(1, {{"type", "leave"}});
+  h.send(1, {{"type", "join"}, {"table", id}, {"name", "Anna"}, {"device", "d"}});
+  CHECK_EQ(h.l.table_of(1), id);
+}
+
+// Two seats, one person: they got up and came back with another name.
+TEST(a_seat_someone_left_themselves_does_not_hide_that_they_are_the_same){
+  hall h;
+  h.connect(1);
+  h.connect(2);
+  h.connect(3);
+  h.join(1, "Ann");
+  h.join(3, "Cho");
+  auto sit = [&](const std::string& name){
+    h.send(2, {{"type", "join"}, {"name", name}, {"device", "b"}});
+    return h.l.table_of(2) == lobby::MAIN;
+  };
+  CHECK(sit("Bob"));
+  h.send(1, {{"type", "start"}});
+  h.send(2, {{"type", "leave"}});                  // the hand goes on: Bob's seat is still there
+  CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 3);
+  CHECK(sit("Rob"));
+  h.send(1, {{"type", "kick"}, {"seat", 3}});
+  CHECK(!sit("Rab"));
+  CHECK(h.error_code(2) == "removed");
+}
+
+// The people in the lobby need not load the page again to see that a table has
+// been empty for long enough to make room for another.
+TEST(the_lobby_hears_when_there_is_room_again){
+  lobby_limits limits;
+  limits.max_tables = 2;
+  hall h(limits);
+  h.now = 1000;
+  h.connect(1);
+  h.connect(2);
+  h.connect(3);
+  int id = h.create(1);
+  h.play_a_hand(id);
+  h.send(1, {{"type", "leave"}});
+  h.send(2, {{"type", "leave"}});
+  h.wait(599);
+  CHECK(!h.last(3, "lobby").value("can_create", true));
+  size_t heard = h.out.got[3].size();
+  h.wait(1);
+  CHECK(h.last(3, "lobby").value("can_create", false));
+  CHECK_EQ(h.out.got[3].size(), heard + 1);
+  h.wait(60);
+  CHECK_EQ(h.out.got[3].size(), heard + 1);        // said once
+}
+
+// A page keeps trying to get back to its table. After the server has started
+// again, somebody else's table may have the same number.
+TEST(a_join_meant_for_one_table_does_not_end_at_another_with_its_number){
+  hall h;
+  h.connect(1);
+  int id = h.create(1);
+  int64_t opened = h.last(1, "table_created").value("opened", (int64_t)0);
+  h.send(1, {{"type", "join"}, {"table", id}, {"opened", opened - 60}, {"name", "Ann"}});
+  CHECK(h.error_code(1) == "no_table");
+  CHECK_EQ(h.l.table_of(1), -1);
+  h.send(1, {{"type", "join"}, {"table", id}, {"opened", "long ago"}, {"name", "Ann"}});
+  CHECK_EQ(h.l.table_of(1), -1);
+  h.send(1, {{"type", "join"}, {"table", id}, {"opened", opened}, {"name", "Ann"}});
+  CHECK_EQ(h.l.table_of(1), id);
+  // The main table is always the main table.
+  h.connect(2);
+  h.send(2, {{"type", "join"}, {"table", lobby::MAIN}, {"opened", opened - 60}, {"name", "Bob"}});
+  CHECK_EQ(h.l.table_of(2), lobby::MAIN);
+}
+
+TEST(everyone_who_connects_hears_which_version_of_the_page_there_is){
+  hall h;
+  h.connect(1);
+  CHECK(!h.last(1, "hello").contains("page"));
+  h.l.set_page_version("3f9c0a");
+  h.connect(2);
+  CHECK(h.last(2, "hello").value("page", "") == "3f9c0a");
+  CHECK(h.out.got[2][0]["type"] == "hello");       // before anything else
+}
+
+TEST(a_table_where_nobody_played_closes_after_ten_minutes){
+  hall h;
+  h.now = 1000;
   h.connect(1);
   h.connect(2);
   int id = h.create(1);
   h.join(1, "Ann", id);
   h.join(2, "Bob", lobby::MAIN);
-  h.l.tick();
-  h.now += 20 * 60 * 1000;
-  h.l.tick();
+  h.wait(20 * 60);
   CHECK_EQ(h.l.table_count(), 2);                // Ann is there
   h.send(1, {{"type", "leave"}});
   h.send(2, {{"type", "leave"}});
-  h.l.tick();
-  h.now += 599 * 1000;
-  h.l.tick();
+  h.wait(599);
   CHECK_EQ(h.l.table_count(), 2);
-  h.now += 1000;
-  h.l.tick();
+  h.wait(1);
   CHECK_EQ(h.l.table_count(), 1);
   CHECK(h.l.find(lobby::MAIN) != nullptr);
   CHECK_EQ(h.tables(1).size(), 1);               // the lobby heard
   h.join(1, "Ann", id);
   CHECK(h.error_code(1) == "no_table");
+}
+
+// A break: every phone locks itself, and with it goes every connection.
+TEST(a_table_where_a_hand_was_played_outlasts_a_long_break){
+  hall h;
+  h.now = 1000;
+  h.connect(1);
+  h.connect(2);
+  int id = h.create(1);
+  h.play_a_hand(id);
+  std::string ann = h.last(1, "welcome").value("token", ""), bob = h.last(2, "welcome").value("token", "");
+  int more = h.l.find(id)->seat(1).stack, less = h.l.find(id)->seat(0).stack;
+  CHECK_EQ(more - less, 2);
+  h.l.on_disconnect(1);
+  h.l.on_disconnect(2);
+  h.wait(3600);
+  h.wait(3599);
+  CHECK(h.l.find(id) != nullptr);
+  CHECK_EQ(h.l.find(id)->seat_count(), 0);       // the seats were given up long ago ...
+
+  h.connect(3);
+  h.send(3, {{"type", "join"}, {"name", "Bob"}, {"table", id}, {"token", bob}});
+  CHECK_EQ(h.l.table_of(3), id);                 // ... but not the chips
+  CHECK_EQ(h.l.find(id)->seat(0).stack, more);
+  h.l.on_disconnect(3);
+  h.wait(7199);
+  CHECK(h.l.find(id) != nullptr);                // the two hours start again whenever someone was there
+  h.wait(1);
+  CHECK(h.l.find(id) == nullptr);
+  CHECK_EQ(h.l.table_count(), 1);
+  h.connect(4);
+  h.send(4, {{"type", "join"}, {"name", "Ann"}, {"table", id}, {"token", ann}});
+  CHECK(h.error_code(4) == "no_table");
+}
+
+// Tables that are kept for people on a break must not keep others from playing.
+TEST(a_table_standing_empty_makes_room_for_a_new_one){
+  lobby_limits limits;
+  limits.max_tables = 3;                         // the main one, and two more
+  hall h(limits);
+  h.now = 1000;
+  h.connect(1);
+  h.connect(2);
+  h.connect(3, "2.2.2.2");
+  int first = h.create(1);
+  h.play_a_hand(first);
+  h.send(1, {{"type", "leave"}});
+  h.send(2, {{"type", "leave"}});
+  h.wait(60);
+  int second = h.create(1);
+  h.play_a_hand(second);
+  h.send(1, {{"type", "leave"}});
+  h.send(2, {{"type", "leave"}});
+  h.wait(539);
+  CHECK(!h.last(3, "lobby").value("can_create", true));
+  CHECK_EQ(h.create(3), -1);
+  CHECK(h.error_code(3) == "lobby_full");        // both were left less than ten minutes ago
+  h.wait(1);
+  h.send(3, {{"type", "list_tables"}});
+  CHECK(h.last(3, "lobby").value("can_create", false));
+  int third = h.create(3);
+  CHECK(third > 0);
+  CHECK(h.l.find(first) == nullptr);             // the one that was left first has gone
+  CHECK(h.l.find(second) != nullptr);
+  h.join(3, "Cho", third);
+  h.wait(60);
+  h.connect(4);
+  CHECK(h.create(4) > 0);
+  CHECK(h.l.find(second) == nullptr);
+  CHECK(h.l.find(third) != nullptr);             // never one that somebody is at
+}
+
+// ... not even one where somebody sat down again a moment ago.
+TEST(a_table_somebody_just_came_back_to_makes_no_room){
+  lobby_limits limits;
+  limits.max_tables = 2;
+  hall h(limits);
+  h.now = 1000;
+  h.connect(1);
+  h.connect(2);
+  h.connect(3);
+  int id = h.create(1);
+  h.play_a_hand(id);
+  h.send(1, {{"type", "leave"}});
+  h.send(2, {{"type", "leave"}});
+  h.wait(3600);
+  h.send(1, {{"type", "join"}, {"name", "Ann"}, {"table", id}, {"token", h.last(1, "welcome").value("token", "")}});
+  CHECK_EQ(h.l.table_of(1), id);
+  CHECK_EQ(h.create(3), -1);
+  CHECK(h.error_code(3) == "lobby_full");
+  CHECK_EQ(h.l.table_of(1), id);
+}
+
+// The same for the tables one visitor may have open.
+TEST(an_empty_table_of_their_own_makes_room_for_a_visitors_next_one){
+  lobby_limits limits;
+  limits.tables_per_visitor = 1;
+  hall h(limits);
+  h.now = 1000;
+  h.connect(1, "1.1.1.1");
+  h.connect(2, "1.1.1.1");
+  h.connect(3, "3.3.3.3");
+  int others = h.create(3), mine = h.create(1);
+  h.play_a_hand(mine);
+  h.send(1, {{"type", "leave"}});
+  h.send(2, {{"type", "leave"}});
+  h.wait(599);
+  CHECK_EQ(h.create(1), -1);
+  CHECK(h.error_code(1) == "too_many_tables");
+  h.wait(0);
+  h.join(3, "Cho", others);
+  h.wait(1);
+  int next = h.create(1);
+  CHECK(next > 0);
+  CHECK(h.l.find(mine) == nullptr);
+  CHECK(h.l.find(others) != nullptr);
 }
 
 // The main table never closes, so nothing else would clear its seats.
@@ -430,30 +810,33 @@ TEST(the_main_table_frees_the_seats_of_people_long_gone){
 }
 
 // Last week's players, bots and chat are gone; a name is anyone's again.
-TEST(the_main_table_starts_afresh_after_an_hour_with_nobody_connected){
+TEST(the_main_table_starts_afresh_two_hours_after_the_last_player){
   hall h;
   h.now = 1000;
   h.connect(1);
+  h.connect(2);
   h.connect(9);
-  h.join(1, "Ann", lobby::MAIN);
+  h.play_a_hand(lobby::MAIN);
   h.send(1, {{"type", "add_bot"}, {"style", "rules"}});
   h.send(1, {{"type", "chat"}, {"text", "bye"}});
   h.l.on_disconnect(1);
-  h.l.tick();
-  h.now += 3599 * 1000;
-  h.l.tick();
-  h.connect(2);
-  h.join(2, "Ann", lobby::MAIN);
-  CHECK(h.error_code(2) == "name_left");           // still hers, with her chips
-  h.now += 1000;
-  h.l.tick();
+  h.l.on_disconnect(2);
+  h.wait(7199);
+  h.connect(3);
+  h.join(3, "Ann", lobby::MAIN);
+  CHECK(h.error_code(3) == "name_left");           // still hers, with her chips
+  h.wait(1);
   CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 0);
   CHECK_EQ(h.tables(9)[0].value("seats", -1), 0);  // the lobby heard
-  h.join(2, "Ann", lobby::MAIN);
-  CHECK_EQ(h.l.table_of(2), lobby::MAIN);
-  CHECK(h.last(2, "chat_history")["messages"].empty());
-  h.send(2, {{"type", "end_game"}});
-  CHECK_EQ(h.last(2, "state")["standings"].size(), 1);
+  h.join(3, "Ann", lobby::MAIN);
+  CHECK_EQ(h.l.table_of(3), lobby::MAIN);
+  CHECK(h.last(3, "chat_history")["messages"].empty());
+  h.send(3, {{"type", "end_game"}});
+  CHECK_EQ(h.last(3, "state")["standings"].size(), 1);
+  // Nobody has played since, so there is less to wait for this time.
+  h.l.on_disconnect(3);
+  h.wait(600);
+  CHECK(h.l.find(lobby::MAIN)->untouched());
 }
 
 // What "stop-when-empty" on the console waits for.
@@ -461,53 +844,47 @@ TEST(the_server_may_stop_once_nobody_has_a_seat_or_chips){
   hall h;
   h.now = 1000;
   h.connect(1);
+  h.connect(2);
   h.l.tick();
   CHECK(h.l.unused());                             // someone is looking at the list
   h.join(1, "Ann", lobby::MAIN);
   h.l.tick();
   CHECK(!h.l.unused());
+  h.play_a_hand(lobby::MAIN);
   h.l.on_disconnect(1);
-  h.l.tick();
-  h.now += 600 * 1000;
-  h.l.tick();
+  h.l.on_disconnect(2);
+  h.wait(600);
   CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 0);
-  CHECK(!h.l.unused());                            // her seat is free, her chips are kept
-  h.now += 3000 * 1000;
-  h.l.tick();
+  CHECK(!h.l.unused());                            // the seats are free, the chips are kept
+  h.wait(6600);
   CHECK(h.l.unused());                             // the table has started afresh
 
-  h.connect(2);
-  int id = h.create(2);
-  CHECK(!h.l.unused());                            // Bob is about to sit down
-  h.join(2, "Bob", id);
-  h.send(2, {{"type", "leave"}});
+  h.connect(3);
+  int id = h.create(3);
+  CHECK(!h.l.unused());                            // Cho is about to sit down
+  h.join(3, "Cho", id);
+  h.send(3, {{"type", "leave"}});
   h.l.tick();
   CHECK(!h.l.unused());
-  h.now += 600 * 1000;
-  h.l.tick();
-  CHECK(h.l.unused());                             // his table has closed
+  h.wait(600);
+  CHECK(h.l.unused());                             // the table has closed
 }
 
 TEST(the_main_table_is_kept_while_anything_is_connected_to_it){
   hall h;
+  h.now = 1000;
   h.connect(1);
   h.connect(2);
   h.send(1, {{"type", "join"}, {"name", "Robo"}, {"bot", true}});
   h.join(2, "Ann");
   h.send(2, {{"type", "leave"}});
-  h.l.tick();
-  h.now += 7200 * 1000;
-  h.l.tick();
+  h.wait(3 * 7200);
   CHECK_EQ(h.l.find(lobby::MAIN)->seat_count(), 1);   // a bot from elsewhere may be playing
   h.l.on_disconnect(1);
-  h.l.tick();
-  h.now += 1800 * 1000;
-  h.l.tick();
+  h.wait(500);
   h.connect(3);
   h.join(3, "Bob");
-  h.l.tick();
-  h.now += 7200 * 1000;
-  h.l.tick();
+  h.wait(3 * 7200);
   CHECK_EQ(h.l.table_of(3), lobby::MAIN);
 }
 

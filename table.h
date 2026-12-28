@@ -70,6 +70,9 @@ struct hand_result_entry{
 //   {"type":"join","name":"Bryan","face":3}        with a portrait: a number the web page knows
 //     (1 to 99; 0 or none: the page picks one by the name). It comes back as "face"
 //     in the seat of every state and in what they say. Joining again can change it.
+//   {"type":"join","name":"Bryan","device":"..."}   which browser this is: a secret it
+//     made up once (at most 64 characters), so that someone who was sent away is
+//     known again under another name. Nobody else gets to see it.
 //   {"type":"start"}
 //   {"type":"action","action":"fold|check|call|raise","amount":20}
 //     amount = total bet for this round after the raise ("raise to")
@@ -83,7 +86,10 @@ struct hand_result_entry{
 //                         The chips are kept for this game: joining again with the
 //                         same name and token brings them back.
 //   {"type":"rebuy"}      out of chips: buy in again for the starting chips
-//   {"type":"kick","seat":2}   the host removes someone from the table
+//   {"type":"kick","seat":2}   the host removes someone from the table. They cannot sit
+//                         down there again (error "removed") until the host lets them back:
+//   {"type":"unkick","name":"Bob"}   ...which this does. The host's state has "removed":
+//                         ["Bob"], the names of those who are kept out.
 //   {"type":"back"}       sitting out after running out of time: deal me in again
 //                         (anything else but "leave" does that too)
 //   The host is the first person to sit down; when they leave, sit out, or stay
@@ -163,10 +169,15 @@ class table: public observer{
     const std::string& host_name() const { return host; }
     // Do a seat or chips kept here belong to the player with this name and token?
     bool holds_place(std::string name, const std::string& token) const;
+    // Was whoever sends this join sent away from here, and not let back since?
+    bool keeps_out(const json& join) const;
+    // Let them back all the same; or everybody (what the lobby decides, not the host).
+    void let_back(const json& join);
+    void let_everyone_back(){ removed.clear(); }
     int people_seated() const;   // people (not bots) with a seat, here or not
     int bots_seated() const;
     int people_here() const;     // people connected right now
-    bool untouched() const { return seats.empty() && departed.empty() && hand_count == 0; }
+    bool untouched() const { return seats.empty() && departed.empty() && removed.empty() && hand_count == 0; }
     const table_config& settings() const { return config; }
 
     // Set a seat's chips between hands (tests; could back an admin command).
@@ -217,6 +228,24 @@ class table: public observer{
     };
     std::vector<departed_player> departed;
 
+    // Whom the host (or the server) sent away: they stay out, whatever name they
+    // come back with, until the host lets them in again.
+    struct removed_player{
+      std::string name, token;
+      std::string device, from;     // "" when somebody else was there with the same
+      bool is(const json& join) const;            // the same person, or at least the same browser
+      bool lives_with(const json& join) const;    // the same address
+    };
+    std::vector<removed_player> removed;
+
+    // Of both, only the latest ones: a program that comes and goes under a new
+    // name each time must not make the table slower and slower.
+    static constexpr size_t REMEMBERED = 200;
+    template <class T> static void keep_in_mind(std::vector<T>& list, T one){
+      list.push_back(std::move(one));
+      if(list.size() > REMEMBERED) list.erase(list.begin());
+    }
+
     // What was said at the table: the last CHAT_KEEP lines for people who sit
     // down later, when each person last spoke (to slow down a flood), and who
     // the host has muted (by name, so getting up and back does not undo it).
@@ -246,6 +275,7 @@ class table: public observer{
     void handle_remove_bot(int client, const json& msg);
     void handle_vote(int client, const json& msg);
     void handle_kick(int client, const json& msg);
+    void handle_unkick(int client, const json& msg);
     void handle_rebuy(int client);
     void handle_chat(int client, const json& msg);
     void handle_mute(int client, const json& msg);
@@ -279,6 +309,7 @@ class table: public observer{
     bool votes(const player& p) const;
     void clear_vote();
     void remove_player(int seat, bool kicked, const std::string& by = "");
+    void keep_out(int seat);
     void erase_seat(int seat);
     void purge_leavers();
     bool free_abandoned_seats();

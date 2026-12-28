@@ -91,6 +91,9 @@ button {
 button:active:not(:disabled) { transform: scale(0.98); }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--focus); }
 button:disabled { opacity: 0.36; cursor: default; }
+/* Without a connection nothing gets through. Most interruptions are over before
+   this shows; whoever presses all the same is told so. */
+body.offline :is(.buttons button, .send, .phrase):not(:disabled) { opacity: 0.36; transition: opacity 0.2s 0.5s; }
 
 /* Filled: the one thing to do next */
 button.primary { background: var(--black); color: #fff; }
@@ -766,6 +769,9 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
   z-index: 30;
   min-width: 220px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   padding: 6px;
@@ -775,7 +781,8 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
   animation: menu-in 0.14s ease-out;
 }
 @keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } }
-.menu button { background: transparent; border-radius: 9px; padding: 10px 12px; text-align: left; font-weight: 500; font-size: 15px; }
+.menu > * { flex: none; }
+.menu button { background: transparent; border-radius: 9px; padding: 10px 12px; text-align: left; font-weight: 500; font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
 .menu button:focus-visible { background: var(--pale); box-shadow: none; }
 @media (hover: hover) { .menu button:hover:not(:disabled) { background: var(--pale); } }
 .menu button.danger { color: var(--alarm); }
@@ -821,7 +828,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
 .nets thead + tbody tr:first-child td { border-top: 1px solid var(--edge); }
 .nets tr.gone td { color: var(--faint); }
 
-.summary .foot { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 22px 22px; position: sticky; bottom: 0; z-index: 1; background: var(--paper); }
+.summary .foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding: 12px 22px 22px; position: sticky; bottom: 0; z-index: 1; background: var(--paper); }
 .summary .foot button { padding: 12px 22px; font-size: 16px; border-radius: 11px; }
 
 /* Forms in a dialog */
@@ -1030,6 +1037,7 @@ button.side-open, button.side-close { display: none; }
     transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.3s;
   }
   body.sheet-open .side { transform: none; visibility: visible; transition-delay: 0s; }
+  .side .notice { top: 56px; translate: none; max-width: calc(100% - 24px); }
   body.sheet-open::after { content: ""; position: fixed; inset: 0; z-index: 24; background: rgba(20, 20, 22, 0.42); }
   .side-head { height: 48px; padding: 0 6px 0 12px; }
   .side-tabs button { font-size: 16px; padding: 0 14px; }

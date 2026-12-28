@@ -62,9 +62,13 @@ int lobby::table_of(int client) const{
 
 void lobby::on_connect(int client){
   clients.insert(client);
-  send(client, {{"type", "hello"}, {"lobby", true},
+  json hello = {{"type", "hello"}, {"lobby", true},
                 {"message", "Send {\"type\":\"join\",\"name\":\"<your name>\"} to sit down at the main "
-                            "table, or pick a table from the list"}});
+                            "table, or pick a table from the list"}};
+  if(!page_version.empty()){
+    hello["page"] = page_version;
+  }
+  send(client, hello);
   send(client, lobby_message());
 }
 
@@ -148,8 +152,23 @@ bool lobby::guessed_too_often(const std::string& who) const{
          (int)it->second.size() >= limits.password_tries && now_ms() - it->second.front() < PASSWORD_WINDOW_MS;
 }
 
+// A table is kept for a good while after its people have gone, but not at the
+// cost of someone who wants to play now: the one that has stood empty longest may
+// go, if that is long enough for a table where nobody has played. Null: none.
+const lobby::entry* lobby::longest_empty(const std::string& opened_by) const{
+  const entry* found = nullptr;
+  for(const auto& [id, e] : tables){
+    if(!e.permanent && e.empty_since > 0 && now_ms() - e.empty_since >= limits.idle_close_seconds * 1000LL &&
+       (opened_by.empty() || e.opened_by == opened_by) && (found == nullptr || e.empty_since < found->empty_since)){
+      found = &e;
+    }
+  }
+  return found;
+}
+
 void lobby::handle_create(int client, const json& msg){
-  if((int)tables.size() >= limits.max_tables){
+  const std::string make_room = "it was empty, and somebody wants to open another";
+  if((int)tables.size() >= limits.max_tables && !longest_empty()){
     send_error(client, "the lobby is full: at most " + std::to_string(limits.max_tables) + " tables",
                "lobby_full");
     return;
@@ -157,7 +176,7 @@ void lobby::handle_create(int client, const json& msg){
   // One visitor must not take up the whole lobby.
   std::string who = visitor(client);
   int theirs = std::count_if(tables.begin(), tables.end(), [&](const auto& t){ return t.second.opened_by == who; });
-  if(limits.tables_per_visitor > 0 && theirs >= limits.tables_per_visitor){
+  if(limits.tables_per_visitor > 0 && theirs >= limits.tables_per_visitor && !longest_empty(who)){
     send_error(client, "you have " + std::to_string(theirs) + " tables open: a table closes once nobody has "
                        "been at it for a while", "too_many_tables");
     return;
@@ -202,6 +221,12 @@ void lobby::handle_create(int client, const json& msg){
     return;
   }
 
+  if(limits.tables_per_visitor > 0 && theirs >= limits.tables_per_visitor){
+    close_table(longest_empty(who)->id, "", make_room);
+  }
+  if((int)tables.size() >= limits.max_tables){
+    close_table(longest_empty()->id, "", make_room);
+  }
   int id = open_table(name, small_blind, big_blind, chips, password, false);
   entry& e = tables[id];
   e.opened_by = who;
@@ -222,19 +247,39 @@ void lobby::handle_join(int client, const json& msg){
     }
     id = msg["table"].get<int>();
   }
+  // The numbers start again whenever the server does: a page that was at table 2
+  // must not find itself at somebody else's table 2.
   auto it = tables.find(id);
-  if(it == tables.end()){
+  if(it == tables.end() || (msg.contains("opened") && !it->second.permanent && msg["opened"] != it->second.opened_at)){
     send_error(client, "there is no table " + std::to_string(id) + " (it may have closed)", "no_table");
     send(client, lobby_message());
     return;
   }
   entry& e = it->second;
+  // Only what the table asks for goes on to it. The message as it came may be
+  // nested so deep that writing it out again would overflow the stack.
+  json join = {{"type", "join"}};
+  for(const char* field : {"name", "token", "bot", "face", "device"}){
+    if(msg.contains(field) && msg[field].is_primitive()){
+      join[field] = msg[field];
+    }
+  }
+  // Where they come from is not for them to say.
+  std::string address = address_of ? address_of(client) : "";
+  if(!address.empty()){
+    join["from"] = address;
+  }
+  // Someone else may have become the host while the one whose table it is was away.
+  if(!e.key.empty() && msg.contains("key") && msg["key"] == e.key){
+    e.game->let_back(join);
+  }
   auto text = [&msg](const char* field){
     return msg.contains(field) && msg[field].is_string() ? msg[field].get<std::string>() : std::string();
   };
   // Whoever has a place there gave the password once. Someone guessing it from
-  // the same address must not keep them from coming back to their cards.
-  if(!e.password.empty() && !e.game->holds_place(text("name"), text("token"))){
+  // the same address must not keep them from coming back to their cards. And
+  // whoever was sent away need not look for the password first to be told so.
+  if(!e.password.empty() && !e.game->holds_place(text("name"), text("token")) && !e.game->keeps_out(join)){
     std::string given = text("password");
     std::string who = visitor(client);
     if(!given.empty() && guessed_too_often(who)){
@@ -253,17 +298,12 @@ void lobby::handle_join(int client, const json& msg){
       return;
     }
   }
-  // Only what the table asks for goes on to it. The message as it came may be
-  // nested so deep that writing it out again would overflow the stack.
-  json join = {{"type", "join"}};
-  for(const char* field : {"name", "token", "bot", "face"}){
-    if(msg.contains(field) && msg[field].is_primitive()){
-      join[field] = msg[field];
-    }
-  }
   seated_at[client] = id;
   e.game->on_message(client, join.dump());
   int seat = e.game->seat_of(client);
+  if(seat >= 0){
+    e.empty_since = 0;     // from now on, not from the next tick: somebody may open a table before it
+  }
   if(client == e.opener && seat >= 0 && e.opener_name.empty()){
     e.opener_name = e.game->seat(seat).name;
   }
@@ -278,6 +318,9 @@ void lobby::sync(int id){
     return;
   }
   entry& e = it->second;
+  if(e.permanent && e.game->people_seated() == 0){
+    e.game->let_everyone_back();     // the main table is everybody's: with its host gone, nobody could
+  }
   std::vector<int> gone;
   for(const auto& [client, at] : seated_at){
     if(at == id && e.game->seat_of(client) < 0){
@@ -314,6 +357,7 @@ void lobby::tick(){
     entry& e = tables[id];
     e.game->tick();
     sync(id);
+    e.played = e.played || e.game->hand_number() > 0;
     // A table with nobody at it (people, that is) closes after a while. The
     // main table stays; it starts afresh instead, but not while bots that
     // connected from elsewhere play there on their own.
@@ -328,16 +372,19 @@ void lobby::tick(){
     if(e.empty_since == 0){
       e.empty_since = now_ms();
     }
-    int64_t empty_ms = now_ms() - e.empty_since;
-    if(!e.permanent){
-      if(empty_ms >= limits.idle_close_seconds * 1000LL){
-        close_table(id);
-      }
+    int keep = e.played ? limits.keep_seconds : limits.idle_close_seconds;
+    if(keep <= 0 || now_ms() - e.empty_since < keep * 1000LL){
+      continue;
     }
-    else if(limits.main_reset_seconds > 0 && empty_ms >= limits.main_reset_seconds * 1000LL &&
-            !e.game->untouched()){
+    if(!e.permanent){
+      close_table(id);
+    }
+    else if(!e.game->untouched()){
       renew(e);
     }
+  }
+  if(can_create() != could_create){
+    broadcast_lobby();        // a table has been empty for long enough to make room for another
   }
 }
 
@@ -349,6 +396,7 @@ void lobby::renew(entry& e){
     printf("[lobby] table %d \"%s\" starts afresh: nobody has been at it\n", e.id, c.table_name.c_str());
   }
   e.game.reset(new table(out, c, now_ms));
+  e.played = false;
   sync(e.id);
 }
 
@@ -446,11 +494,12 @@ json lobby::lobby_message() const{
     list.push_back(e.shown);
   }
   return {{"type", "lobby"}, {"tables", list}, {"max_tables", limits.max_tables},
-          {"can_create", (int)tables.size() < limits.max_tables}};
+          {"can_create", can_create()}};
 }
 
 // Only to those in the lobby: people at a table have the table to look at.
 void lobby::broadcast_lobby(){
+  could_create = can_create();
   std::string line = lobby_message().dump(-1, ' ', false, json::error_handler_t::replace);   // once for all
   for(int client : clients){
     if(!seated_at.count(client)){

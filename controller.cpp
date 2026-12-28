@@ -21,9 +21,9 @@ static void usage(const char* program){
          "  --web-port N    port for browsers: open http://localhost:N (default 8080, 0 = off)\n"
          "  --web DIR       folder with the web client's files (default: web, next to this program)\n"
          "  --turn N        seconds per turn, 0 = no limit (default 300)\n"
-         "  --chips N       starting chips (default 200)\n"
+         "  --chips N       starting chips at the main table (default 200)\n"
          "  --next-hand N   start the next hand by itself after N seconds\n"
-         "                  (default 0: someone types s to start each hand)\n"
+         "                  (default 0: the host deals each one)\n"
          "  --bot-delay S   seconds a bot added from the web page waits before each move\n"
          "                  (default 1)\n"
          "  --runout S      once everyone is all-in, seconds between the hands being shown\n"
@@ -47,8 +47,8 @@ static void usage(const char* program){
          "  --max-per-ip N  open connections from one address (default 20)\n"
          "  --console-fifo PATH  also take console commands from this named pipe\n"
          "                  (made if missing), for a server with no terminal\n"
-         "While it runs, type into it: players (who is seated), kick NAME (remove\n"
-         "someone from the table), help.\n"
+         "While it runs, type into it: tables, players, kick NAME [TABLE], close TABLE,\n"
+         "stop-when-empty, or help to see what they do.\n"
          "Old style still works: %s [port] [seconds per turn] [starting chips]\n",
          program, program);
 }
@@ -58,7 +58,8 @@ static const char* console_help =
   "  tables            the tables that are open\n"
   "  players           who is seated at each table, with their chips\n"
   "  kick NAME [TABLE] remove someone from their table (folds their hand if one is\n"
-  "                    running); TABLE only when the name is at more than one table\n"
+  "                    running): they stay out until the table's host lets them back;\n"
+  "                    TABLE only when the name is at more than one table\n"
   "  close TABLE       close a table (not the main one): everyone there goes back\n"
   "                    to the lobby\n"
   "  stop-when-empty   end the server as soon as nobody has a seat or chips at any\n"
@@ -281,6 +282,7 @@ int main(int argc, char* argv[]){
 
   lobby game(tp, config);
   game.set_address_of([tp](int client){ return tp->limits.address_of(client); });
+  game.set_page_version(web_port > 0 ? transport::page_version(web_root) : "");
   tp->set_listener(&game);
   // Both ports must open, or there is no point running: say so and stop.
   if(!tp->start_with_thread(port)){
@@ -293,7 +295,7 @@ int main(int argc, char* argv[]){
   std::string turn = config.turn_seconds > 0 ? std::to_string(config.turn_seconds) + " s per turn" : "no turn limit";
   std::string next = config.next_hand_seconds > 0
                        ? "next hand starts by itself after " + std::to_string(config.next_hand_seconds) + " s"
-                       : "a player types s to start each hand";
+                       : "the host deals each hand";
   printf("Texas Hold'em server: port %d, %s, %d starting chips, blinds %d/%d, %s\n",
          port, turn.c_str(), config.starting_stack, config.small_blind, config.big_blind, next.c_str());
   if(web_port > 0 && web_port != port){
