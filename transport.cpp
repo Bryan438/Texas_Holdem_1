@@ -1,7 +1,9 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <map>
 #include <signal.h>
 #include <sstream>
 #include <sys/socket.h>
@@ -171,6 +173,33 @@ bool transport::start_web_with_thread(int port, const std::string& root){
   web_root = root;
   std::thread(&transport::accept_loop, this, web_sockfd, true).detach();
   return true;
+}
+
+std::string transport::page_version(const std::string& root){
+  std::map<std::string, std::string> files;    // in the order of their names
+  std::error_code error;
+  for(const auto& entry : std::filesystem::directory_iterator(root, error)){
+    std::string name = entry.path().filename().string();
+    if(name[0] != '.' && entry.is_regular_file(error)){
+      std::stringstream content;
+      content << std::ifstream(entry.path(), std::ios::binary).rdbuf();
+      files[name] = content.str();
+    }
+  }
+  if(files.empty()){
+    return "";
+  }
+  std::string all;
+  for(const auto& [name, content] : files){
+    all += name + " " + std::to_string(content.size()) + "\n" + content;
+  }
+  std::string version;
+  for(unsigned char byte : sha1(all).substr(0, 6)){
+    char hex[3];
+    snprintf(hex, sizeof(hex), "%02x", byte);
+    version += hex;
+  }
+  return version;
 }
 
 void transport::read_with_thread(int client_socket){

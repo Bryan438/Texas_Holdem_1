@@ -287,6 +287,31 @@ TEST(transport_serves_web_files_and_nothing_else){
   rmdir(dir);
 }
 
+// An open page asks itself again when the site has changed underneath it.
+TEST(the_version_of_the_page_changes_with_its_files){
+  const std::string dir = "tests/version_test.tmp";
+  mkdir(dir.c_str(), 0755);
+  auto write_file = [&](const std::string& name, const std::string& text){ std::ofstream(dir + "/" + name) << text; };
+  CHECK(transport::page_version(dir) == "");
+  CHECK(transport::page_version(dir + "/nowhere") == "");
+  write_file("index.html", "<h1>table</h1>");
+  write_file("app.js", "deal()");
+  std::string first = transport::page_version(dir);
+  CHECK_EQ(first.size(), 12);
+  CHECK(first == transport::page_version(dir));
+  write_file("app.js", "deal();");
+  std::string second = transport::page_version(dir);
+  CHECK(second != first);
+  write_file("app.js", "deal()");
+  CHECK(transport::page_version(dir) == first);
+  write_file(".DS_Store", "not for the page");
+  CHECK(transport::page_version(dir) == first);
+  rename((dir + "/app.js").c_str(), (dir + "/deal.js").c_str());
+  CHECK(transport::page_version(dir) != first);
+  for(const char* name : {"index.html", "deal.js", ".DS_Store"}) remove((dir + "/" + name).c_str());
+  rmdir(dir.c_str());
+}
+
 TEST(events_and_errors_say_what_happened_in_fields){
   harness h(2);
   h.start();

@@ -161,6 +161,8 @@ TEST(kick_removes_a_player_and_tells_them){
   CHECK(h.seat_named(name) < 0);
   CHECK(h.t.roster().find(name) == std::string::npos);
   CHECK(h.t.roster().find("P") != std::string::npos);
+  h.join(harness::client(s), name, h.token_of(harness::client(s)));
+  CHECK(h.last(harness::client(s), "error").value("code", "") == "removed");
 }
 
 TEST(kick_clears_the_seat_of_someone_who_disconnected){

@@ -8,7 +8,7 @@
 
 using json = nlohmann::json;
 
-// Per-player numbers over a set of hand records (see hand history in the README).
+// Per-player numbers over a set of hand records (see docs/running.md).
 struct player_stats{
   std::string name;
   int hands = 0;           // hands dealt in

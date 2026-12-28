@@ -1,3 +1,4 @@
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -130,6 +131,30 @@ TEST(deck_has_52_unique_cards_after_shuffle){
     }
     CHECK_EQ(unique, 52);
   }
+}
+
+// Matches between bots repeat when told to; a real game never does.
+TEST(only_a_seeded_deck_can_be_dealt_again){
+  auto order = [](deck_of_card& deck){
+    deck.shuffle();
+    std::vector<int> cards;
+    for(int i = 0; i < 52; i++) cards.push_back(deck.get_card(i)->get_suit() * 100 + deck.get_card(i)->get_number());
+    return cards;
+  };
+  deck_of_card a, b, c, d;
+  a.seed(5);
+  b.seed(5);
+  c.seed(6);
+  std::vector<int> first = order(a);
+  CHECK(first == order(b));
+  CHECK(first != order(c));
+  CHECK(order(a) == order(b));
+  CHECK(order(d) != order(d));
+  // Every card turns up on top about equally often.
+  std::map<int, int> top;
+  for(int i = 0; i < 5200; i++) top[order(d)[0]]++;
+  CHECK_EQ(top.size(), 52);
+  for(const auto& [card, times] : top) CHECK(times > 50 && times < 160);
 }
 
 // The fast evaluator the bots use must score every hand exactly like the

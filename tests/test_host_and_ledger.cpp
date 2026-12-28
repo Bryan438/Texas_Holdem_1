@@ -124,6 +124,115 @@ TEST(the_host_removes_a_player_or_a_bot_from_the_page){
   CHECK(h.seat_named("P2") < 0);
 }
 
+TEST(a_removed_player_stays_out_until_the_host_lets_them_back){
+  hosted h;
+  h.p0_takes_from_p1(150);                         // P1 is down to 50
+  std::string token = h.token_of(harness::client(1));
+  CHECK(!h.state(harness::client(0)).contains("removed"));
+  h.send(harness::client(0), {{"type", "kick"}, {"seat", 1}});
+  CHECK(h.state(harness::client(0))["removed"] == json::array({"P1"}));
+  CHECK(!h.state(harness::client(2)).contains("removed"));    // only the host is told
+  h.join(harness::client(1), "P1", token);
+  CHECK(h.error_code(harness::client(1)) == "removed");
+  h.join(harness::client(1), "P1b", token);
+  CHECK(h.error_code(harness::client(1)) == "removed");
+  CHECK_EQ(h.t.seat_count(), 2);
+  h.join(401, "P1");                               // the name is not free for others either
+  CHECK(h.error_code(401) == "name_left");
+
+  // A new game does not let them in, nor does anybody but the host.
+  h.send(harness::client(0), {{"type", "end_game"}});
+  h.vote(harness::client(2), true);
+  CHECK_EQ(h.state(harness::client(0))["standings"].size(), 3);
+  h.send(harness::client(0), {{"type", "new_game"}});
+  h.join(harness::client(1), "P1", token);
+  CHECK(h.error_code(harness::client(1)) == "removed");
+  h.send(harness::client(2), {{"type", "unkick"}, {"name", "P1"}});
+  CHECK(h.error_code(harness::client(2)) == "not_host");
+  h.send(harness::client(0), {{"type", "unkick"}, {"name", "P7"}});
+  CHECK(h.error_code(harness::client(0)) == "not_removed");
+  h.send(harness::client(0), {{"type", "unkick"}});
+  CHECK(h.error_code(harness::client(0)) == "not_removed");
+
+  h.send(harness::client(0), {{"type", "unkick"}, {"name", "P1"}});
+  CHECK(h.got_kind(harness::client(2), "unkicked"));
+  CHECK(!h.state(harness::client(0)).contains("removed"));
+  h.join(harness::client(1), "P1", token);
+  CHECK(h.seat_named("P1") >= 0);
+}
+
+TEST(whoever_is_let_back_finds_their_chips){
+  hosted h;
+  h.p0_takes_from_p1(150);
+  std::string token = h.token_of(harness::client(1));
+  h.send(harness::client(0), {{"type", "kick"}, {"seat", 1}});
+  // The host has gone, too: the next one can undo it as well.
+  h.send(harness::client(0), {{"type", "leave"}});
+  CHECK(h.state(harness::client(2))["removed"] == json::array({"P1"}));
+  h.send(harness::client(2), {{"type", "unkick"}, {"name", "P1"}});
+  h.join(harness::client(1), "P1", token);
+  CHECK_EQ(h.t.seat(h.seat_named("P1")).stack, 50);
+}
+
+// However many come and go, or are sent away: the table does not grow with them.
+TEST(a_table_keeps_the_latest_two_hundred_in_mind){
+  hosted h;
+  h.p0_takes_from_p1(150);
+  std::string first = h.token_of(harness::client(1));
+  h.send(harness::client(1), {{"type", "leave"}});
+  auto visit = [&](const std::string& name, bool sent_away){
+    h.join(400, name);
+    std::string token = h.token_of(400);
+    if(sent_away) h.send(harness::client(0), {{"type", "kick"}, {"seat", h.seat_named(name)}});
+    else h.send(400, {{"type", "leave"}});
+    h.out.got[400].clear();
+    return token;
+  };
+  for(int i = 1; i < 200; i++) visit("Q" + std::to_string(i), false);
+  h.join(harness::client(1), "P1", first);
+  CHECK_EQ(h.t.seat(h.seat_named("P1")).stack, 50);          // among the latest 200: still known
+  h.send(harness::client(1), {{"type", "leave"}});
+  for(int i = 1; i <= 200; i++) visit("R" + std::to_string(i), false);
+  h.join(harness::client(1), "P1", first);
+  CHECK_EQ(h.t.seat(h.seat_named("P1")).stack, 200);         // not any more: starts like anybody else
+
+  std::string token;
+  for(int i = 1; i <= 230; i++) token = visit("S" + std::to_string(i), true);
+  json names = h.state(harness::client(0))["removed"];
+  CHECK_EQ(names.size(), 200);
+  CHECK(names.front() == "S31" && names.back() == "S230");
+  h.join(400, "S230", token);
+  CHECK(h.error_code(400) == "removed");
+}
+
+// In the middle of a hand the seat is still there, but it is not theirs any more.
+TEST(a_player_removed_during_a_hand_cannot_take_the_seat_back){
+  hosted h;
+  h.start();
+  std::string token = h.token_of(harness::client(2));
+  h.send(harness::client(0), {{"type", "kick"}, {"seat", 2}});
+  CHECK(h.seat_named("P2") >= 0);
+  CHECK(!h.t.holds_place("P2", token));
+  h.join(harness::client(2), "P2", token);
+  CHECK(h.error_code(harness::client(2)) == "removed");
+  // Let back at once: the chips are still in the seat.
+  h.send(harness::client(0), {{"type", "unkick"}, {"name", "P2"}});
+  h.join(harness::client(2), "P2", token);
+  CHECK(h.last(harness::client(2), "welcome").value("name", "") == "P2");
+  h.play_out();
+  CHECK(h.seat_named("P2") >= 0);
+}
+
+// The house's own bots have no one behind them who might come back.
+TEST(sending_a_bot_away_keeps_nobody_out){
+  hosted h;
+  h.send(harness::client(0), {{"type", "add_bot"}, {"style", "calling"}});
+  h.send(harness::client(0), {{"type", "kick"}, {"seat", h.seat_named("Calling 1")}});
+  CHECK(!h.state(harness::client(0)).contains("removed"));
+  h.send(harness::client(0), {{"type", "add_bot"}, {"style", "calling"}});
+  CHECK(h.seat_named("Calling 1") >= 0);
+}
+
 // ---------------------------------------------------------------- chips that stay with you
 
 TEST(leaving_and_coming_back_brings_the_chips_back){

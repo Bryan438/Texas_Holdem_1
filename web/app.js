@@ -1,11 +1,11 @@
 // The web client: a page that sits at the table like any other player.
 // It talks to thserver over a WebSocket with the same JSON messages the
-// terminal client sends as lines (see the README's Protocol section), and
+// terminal client sends as lines (see docs/protocol.md), and
 // draws whatever the last "state" message says.
 
 import { cardParts, seatPlaces, raiseSizes, clampRaise, decisionKey, actionAsEvent, actionsByStreet,
-         boardOn, formatChips, money, signedMoney, tableNumber, formatSeconds, timeOfDay, toCall, connectionCheck, lastMoves,
-         seatLine, isOut, namedAfter, screenStaysOn, cardsOnLeaving, tableKey, withSecret } from './logic.js';
+         boardOn, formatChips, money, signedMoney, tableNumber, formatSeconds, timeOfDay, toCall, connectionCheck, retryAfter,
+         neverArrived, lastMoves, seatLine, isOut, namedAfter, screenStaysOn, cardsOnLeaving, tableKey, withSecret } from './logic.js';
 import { translate, hasString, handName, eventPieces, errorText } from './i18n.js';
 import { portrait, FACES } from './avatar.js';
 
@@ -27,14 +27,18 @@ function recalled(storage, key, fallback) {
 const S = {
   lang: remembered(localStorage, 'th.lang') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'),
   ws: null,
-  online: false,
-  started: 0,        // when we began to connect, last heard from the server,
-  heard: 0,          // and last asked it for a sign of life (ms)
-  asked: 0,
+  online: false,     // the server has said hello on this connection
   wasOnline: false,
+  // When we began to connect, last heard from the server, last asked it for a
+  // sign of life, and last sent it anything else (ms). `back`: see connectionCheck.
+  started: 0, heard: 0, asked: 0, sent: 0, back: false,
+  since: 0,          // when it said hello (ms),
+  tries: 0, retry: 0,   // how often we have tried again since, and the timer for the next time
+  page: '',          // which version of this page the server has
   joined: false,
   wantName: remembered(sessionStorage, 'th.name') || '',   // set: join as soon as connected
   wantTable: Number(remembered(sessionStorage, 'th.table')) || 0,   // ...at this table
+  wantOpened: Number(remembered(sessionStorage, 'th.opened')) || 0,   // (when it was opened: another one may get its number)
   wantPassword: remembered(sessionStorage, 'th.pw') || '',
   creating: null,              // a table we asked for: sit down there once it is open
   lobby: null,                 // the last list of tables
@@ -46,9 +50,14 @@ const S = {
   wasOver: false,
   raiseTo: null,
   decision: '',
+  box: '',                     // the decision the box under the table was made for ('' = none)
   face: '',                    // which buttons are under the table, and since when (ms)
   facedAt: 0,
-  answered: null,              // the state we last answered with one of them
+  answered: null,              // the decision we answered with one of them (or, for other questions, the state)
+  settled: true,               // the first state since "welcome" has come
+  pressed: false,              // something was pressed, and the server has not reacted yet;
+  cutOff: false,               // ...and then the connection broke off
+  saying: [],                  // chat messages of ours that have not shown up yet, oldest first (null: a quick phrase)
   turnEndsAt: 0,
   nextHandAt: 0,
   voteEndsAt: 0,
@@ -151,24 +160,12 @@ function connect() {
   const ws = new WebSocket(`${scheme}://${location.host}/ws`);
   S.ws = ws;
   S.started = Date.now();
-  ws.onopen = () => {
-    if (S.ws !== ws) return;
-    S.heard = Date.now();
-    S.asked = 0;
-    S.online = true;
-    S.wasOnline = true;
-    renderConnection();
-    // Back after a dropped connection (or a reload): take the seat again. Until
-    // the table says welcome, an error means the seat is gone (the table
-    // closed, the server restarted): back to the lobby.
-    if (S.wantName && S.wantTable) {
-      S.rejoining = true;
-      sendJoin();
-    }
-  };
+  S.back = false;
+  ws.onopen = () => { if (S.ws === ws) S.heard = Date.now(); };
   ws.onmessage = (message) => {
     if (S.ws !== ws) return;   // given up on: a newer connection is in charge
     S.heard = Date.now();
+    S.back = S.pressed = false;
     let data;
     try { data = JSON.parse(message.data); } catch { return; }
     if (data && typeof data === 'object') onMessage(data);
@@ -176,13 +173,22 @@ function connect() {
   ws.onclose = () => lostConnection(ws);
 }
 
+// The seat is kept: rejoining with the token takes it back.
 function lostConnection(ws) {
   if (S.ws !== ws) return;
   S.ws = null;
+  if (S.online && Date.now() - S.since >= 10000) S.tries = 0;    // not one that breaks off again and again
   S.online = false;
   S.creating = null;           // whether that table was opened, nobody will tell us
+  S.cutOff = S.cutOff || S.pressed;
+  S.pressed = false;
   renderConnection();
-  setTimeout(connect, 2000);   // the seat is kept: rejoining with the token takes it back
+  S.retry = setTimeout(connect, retryAfter(S.tries++));
+}
+
+function giveUpOn(ws) {
+  lostConnection(ws);
+  ws.close();
 }
 
 // The browser may take minutes to notice that a connection is dead. Ask the
@@ -190,21 +196,58 @@ function lostConnection(ws) {
 function checkConnection() {
   const ws = S.ws;
   if (!ws) return;
-  const now = Date.now();
-  const verdict = connectionCheck({ now, open: ws.readyState === WebSocket.OPEN,
-                                    started: S.started, heard: S.heard, asked: S.asked });
-  if (verdict === 'ask') {
-    S.asked = now;
-    send({ type: 'list_tables' });
-  }
-  else if (verdict === 'lost') {
-    lostConnection(ws);
-    ws.close();
-  }
+  const verdict = connectionCheck({ now: Date.now(), open: ws.readyState === WebSocket.OPEN,
+                                    started: S.started, heard: S.heard, asked: S.asked, sent: S.sent, back: S.back });
+  if (verdict === 'ask') askForLife(ws);
+  else if (verdict === 'lost') giveUpOn(ws);
 }
 
+function askForLife(ws) {
+  S.asked = Date.now();
+  ws.send(JSON.stringify({ type: 'list_tables' }));
+}
+
+// Back from a locked screen or another app, or on another network: the
+// connection may have died meanwhile without a word. Find out now.
+function tryNow() {
+  S.tries = 0;
+  if (!S.ws) {
+    clearTimeout(S.retry);
+    connect();
+    return;
+  }
+  S.back = true;
+  if (S.ws.readyState === WebSocket.OPEN) askForLife(S.ws);
+  checkConnection();
+}
+
+// False when there is no connection to send it on.
 function send(message) {
-  if (S.ws && S.ws.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(message));
+  if (!S.online || S.ws.readyState !== WebSocket.OPEN) return false;
+  S.ws.send(JSON.stringify(message));
+  S.sent = Date.now();
+  return true;
+}
+
+// What somebody has pressed. If it goes nowhere, they must hear of it.
+function press(message) {
+  if (!send(message)) {
+    notice(t('conn.not_sent'));
+    return false;
+  }
+  S.pressed = true;
+  return true;
+}
+
+// The site has been updated since this page was loaded: get the new one. The
+// server has started again for that, so there is no table to lose.
+function loadAgain() {
+  const ws = S.ws, name = $('name').value.trim();
+  S.ws = null;
+  S.online = false;
+  ws.close();
+  if (name) remember(localStorage, 'th.name', name);
+  location.reload();
 }
 
 // A seat's token is per table: the same name can sit at another table.
@@ -215,34 +258,72 @@ const tokenKey = (table, name) => `th.token.${location.host}.${table}.${name}`;
 const SECRETS = `th.tables.${location.host}`;
 const tableSecrets = () => recalled(localStorage, SECRETS, {});
 
+// A number this browser made up once. It tells the table nothing but that it is
+// the same one: whoever was sent away cannot come back with another name.
+function deviceId() {
+  const known = remembered(localStorage, 'th.device');
+  if (known) return known;
+  const made = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  remember(localStorage, 'th.device', made);
+  return made;
+}
+
 function sendJoin() {
-  const message = { type: 'join', name: S.wantName, table: S.wantTable, face: S.myFace };
+  const message = { type: 'join', name: S.wantName, table: S.wantTable, face: S.myFace, device: deviceId() };
   const token = remembered(localStorage, tokenKey(S.wantTable, S.wantName));
+  const key = tableSecrets()[tableKey(S.wantTable, S.wantOpened)];
   if (token) message.token = token;
+  if (S.wantOpened) message.opened = S.wantOpened;    // that very table, not another one with its number
+  if (key) message.key = key;                         // we opened it: nobody can keep us out
   if (S.wantPassword) message.password = S.wantPassword;
   send(message);
 }
 
 // Back in the lobby: a reload must not sit down again.
 function forgetTable() {
+  S.joined = false;
+  S.state = null;
   S.wantTable = 0;
+  S.wantOpened = 0;
   S.wantPassword = '';
-  for (const key of ['th.name', 'th.table', 'th.pw']) {
+  S.decision = S.box = '';
+  S.answered = null;
+  S.cutOff = false;
+  S.saying = [];
+  for (const key of ['th.name', 'th.table', 'th.opened', 'th.pw']) {
     try { sessionStorage.removeItem(key); } catch { /* nothing to forget */ }
   }
 }
 
 function onMessage(m) {
-  if (m.type === 'welcome') {
+  if (m.type === 'hello') {
+    if (S.page && m.page && m.page !== S.page) return loadAgain();
+    S.page = m.page || S.page;
+    S.online = true;
+    S.wasOnline = true;
+    S.since = Date.now();
+    renderConnection();
+    // Back after a dropped connection (or a reload): take the seat again. Until
+    // the table says welcome, an error means the seat is gone (the table
+    // closed, the server restarted): back to the lobby.
+    if (S.wantName && S.wantTable) {
+      S.rejoining = true;
+      sendJoin();
+    }
+  }
+  else if (m.type === 'welcome') {
     S.rejoining = false;
     S.joined = true;
+    S.settled = false;
     S.joinError = null;
     S.wantName = m.name;
+    $('name').value = m.name;    // as the server writes it: without what nobody can see
     remember(localStorage, tokenKey(S.wantTable, m.name), m.token);
     remember(localStorage, 'th.name', m.name);
     // A reload of this tab sits down at the same table again.
     remember(sessionStorage, 'th.name', m.name);
     remember(sessionStorage, 'th.table', String(S.wantTable));
+    remember(sessionStorage, 'th.opened', String(S.wantOpened));
     remember(sessionStorage, 'th.pw', S.wantPassword);
     for (const id of ['create', 'password']) if ($(id).open) $(id).close();
   }
@@ -253,8 +334,17 @@ function onMessage(m) {
     S.nextHandAt = m.next_hand_in == null ? 0 : Date.now() + m.next_hand_in * 1000;
     S.voteEndsAt = m.vote ? Date.now() + m.vote.seconds_left * 1000 : 0;
     const decision = decisionKey(m);
+    if (!S.settled) {
+      // Back after an interruption. Is the table still waiting for what we pressed last?
+      if (decision && S.answered === decision) notice(t('conn.press_lost'));
+      else if (S.cutOff && typeof S.answered !== 'string') notice(t('conn.press_unsure'));
+      S.settled = true;
+      S.cutOff = false;
+      S.answered = null;
+    }
     if (decision !== S.decision) {
       S.decision = decision;
+      S.answered = null;
       // "Fold anyway?" was about the turn that is over now.
       if ($('confirm').open && $('confirm').dataset.decision != null) $('confirm').close();
       const sizes = raiseSizes(m);
@@ -272,13 +362,17 @@ function onMessage(m) {
   }
   else if (m.type === 'chat_history') {
     // Sent on every (re)join: it replaces what this page had.
+    const before = S.chat;
     S.chat = Array.isArray(m.messages) ? m.messages : [];
+    unsaid(neverArrived(S.saying.filter(Boolean), before, S.chat, S.wantName));
+    S.saying = [];
     S.unread = 0;
     renderChat();
   }
   else if (m.type === 'chat') {
     S.chat.push(m);
     if (S.chat.length > 200) S.chat.splice(0, S.chat.length - 200);
+    if (m.name === myOwnName()) S.saying.shift();
     if (m.name !== myOwnName() && !chatInSight()) S.unread++;
     S.bubbles.set(m.name, { text: chatWords(m), until: Date.now() + 5000 });
     renderChat();
@@ -289,6 +383,7 @@ function onMessage(m) {
     if (S.log.length > 400) S.log.splice(0, S.log.length - 400);
     remember(sessionStorage, 'th.log', JSON.stringify(S.log));
     renderLog(m);
+    if (m.kind === 'unkicked') notice(eventPieces(S.lang, m).join(''));    // nothing else shows it
     if (m.kind === 'new_game') {
       // The last hand of the game before is not this game's to review.
       S.summary = null;
@@ -305,8 +400,6 @@ function onMessage(m) {
     // Up from the table (by choice, removed, or the table closed): back to
     // the lobby. The token is kept: sitting down again under this name brings
     // the chips back.
-    S.joined = false;
-    S.state = null;
     S.drawn = null;
     S.chat = [];
     S.unread = 0;
@@ -334,7 +427,7 @@ function onMessage(m) {
     if (S.creating) {
       const password = S.creating.password;
       S.creating = null;
-      sitAt(m.table, password);
+      sitAt({ id: m.table, opened: m.opened }, password);
     }
   }
   else if (m.type === 'error' && m.code === (S.joined ? 'already_seated' : 'join_first')) {
@@ -344,8 +437,6 @@ function onMessage(m) {
   else if (m.type === 'error') {
     if (!S.joined || S.rejoining) {
       S.rejoining = false;
-      S.joined = false;
-      S.state = null;
       // What can be put right in the window that asked is said there; the
       // rest (the name is taken, the table is gone) in the lobby behind it.
       const box = S.creating ? $('create') : ['bad_password', 'password_wait'].includes(m.code) ? $('password') : null;
@@ -360,6 +451,8 @@ function onMessage(m) {
     }
     else {
       S.answered = null;         // refused: it may be pressed again
+      if (m.code === 'chat_fast') unsaid([S.saying.shift()]);
+      else if (m.code === 'muted') S.saying.shift();
       notice(errorText(S.lang, m));
     }
   }
@@ -373,6 +466,7 @@ function renderConnection() {
   conn.className = 'conn ' + (S.wasOnline ? 'offline' : '');
   conn.hidden = S.online;
   conn.textContent = S.online ? '' : t(S.wasOnline ? 'conn.offline' : 'conn.connecting');
+  document.body.classList.toggle('offline', S.wasOnline && !S.online);
 }
 
 function label(id, words) {
@@ -501,7 +595,7 @@ function openTableOptions(tb, anchor) {
     const now = S.lobby.tables.find((other) => tableKey(other.id, other.opened) === key);
     if (!now) return;
     confirmThen(t('confirm.delete' + (now.people > 1 ? '.many' : now.people > 0 ? '.one' : ''), { name: now.name, n: now.people }),
-                t('manage.close'), () => send({ type: 'close_table', table: now.id, key: tableSecrets()[key] }), true, t('confirm.no'));
+                t('manage.close'), () => press({ type: 'close_table', table: now.id, key: tableSecrets()[key] }), true, t('confirm.no'));
   };
   showMenu(t('options.label', { name: tb.name }), anchor, menuItem(t('manage.close'), ask, true));
 }
@@ -522,13 +616,14 @@ function myName() {
 function enterTable(tb) {
   if (!myName()) return;
   if (tb.private) askPassword(tb);
-  else sitAt(tb.id, '');
+  else sitAt(tb, '');
 }
 
-function sitAt(id, password) {
+function sitAt({ id, opened }, password) {
   S.joinError = null;
   S.wantName = myName() || S.wantName;
   S.wantTable = id;
+  S.wantOpened = opened || 0;
   S.wantPassword = password;
   // Sitting down by hand is a fresh start: what an earlier table logged is gone.
   S.log = [];
@@ -555,7 +650,7 @@ function askPassword(tb) {
   const go = () => {
     if (!input.value) return;
     dialogError(box, '');
-    sitAt(tb.id, input.value);
+    sitAt(tb, input.value);
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   fill(box,
@@ -671,13 +766,13 @@ function renderSeats(st) {
     const classes = ['seat', side, chips, mine && 'me', dealt && 'dealt', st.turn === seat.seat && 'turn',
                      winners.includes(seat.seat) && 'winner', out && 'out', seat.status === 'folded' && 'folded'];
 
-    // The host may send anyone else away: a bot at once, a person after asking.
-    const kick = () => send({ type: 'kick', seat: seat.seat });
-    // A bot goes at once (×); for a person a menu: mute in chat, or remove.
+    // The host may send anyone else away: a bot with its ×, a person from a menu
+    // (which mutes them in the chat, too). Both ask first: on a phone the × is
+    // small, and right beside what else there is to press.
     const hosting = st.host === st.you && !mine && seat.status !== 'left';
     const remove = !hosting ? null
       : seat.bot ? el('button', { class: 'remove', type: 'button', title: t('kick.label', { name: seat.name }),
-                                  'aria-label': t('kick.label', { name: seat.name }), onclick: kick }, pic('i-close'))
+                                  'aria-label': t('kick.label', { name: seat.name }), onclick: () => askToRemove(seat) }, pic('i-close'))
       : el('button', { class: 'remove more', type: 'button', title: t('options.label', { name: seat.name }),
                        'aria-label': t('options.label', { name: seat.name }), 'aria-haspopup': 'menu',
                        onclick: toggles((button) => openSeatMenu(seat.name, button)) }, pic('i-more'));
@@ -900,7 +995,7 @@ function renderVote(st) {
   if (!vote) { fill(box); return; }
   const me = st.seats[st.you];
   const mine = me && vote.waiting.includes(me.name);
-  const answer = (agree) => send({ type: 'vote', agree });
+  const answer = (agree) => press({ type: 'vote', agree });
   fill(box,
     el('span', { class: 'what' }, t('vote.' + vote.kind, { name: vote.by })),
     el('span', { class: 'who' }, vote.waiting.length > 0 ? t('vote.waiting', { names: vote.waiting.join(', ') }) : ''),
@@ -930,7 +1025,7 @@ function renderCenter(st) {
   const result = $('center').querySelector('.result');
   const lines = () => Math.round(result.offsetHeight / parseFloat(getComputedStyle(result).lineHeight));
   if (result && lines() > 2) result.classList.add('long');
-  if (short && lines() > 3) fill($('center').querySelector('.above'), el('div', { class: 'result' }, t('result.many', { n: results.length })));
+  if (result && short && lines() > 3) fill($('center').querySelector('.above'), el('div', { class: 'result' }, t('result.many', { n: results.length })));
 }
 
 // The box under the table. It is always the same size, so that nothing jumps
@@ -939,9 +1034,16 @@ function renderCenter(st) {
 // takes its place, and its room.
 function renderActions(st) {
   const instead = otherActions(st);
-  const decision = decisionEl(instead ? { ...st, actions: null } : st);
-  decision.classList.toggle('room', Boolean(instead));
-  fill($('actions'), decision, instead ? el('div', { class: 'now' }, instead) : null);
+  // Somebody sat down, dropped out or came back while you decide: that changes
+  // nothing here. The buttons stay, and with them the amount you are typing or
+  // dragging, and the phone's keyboard.
+  const box = !instead && st.actions ? S.lang + decisionKey(st) : '';
+  if (!box || box !== S.box) {
+    const decision = decisionEl(instead ? { ...st, actions: null } : st);
+    decision.classList.toggle('room', Boolean(instead));
+    fill($('actions'), decision, instead ? el('div', { class: 'now' }, instead) : null);
+  }
+  S.box = box;
   for (const button of $('actions').querySelectorAll('.buttons button')) fitWords(button);
   // Other buttons in the same place: see the listener on #actions.
   const face = instead ? $('actions').lastChild.textContent : decisionKey(st);
@@ -952,9 +1054,8 @@ function renderActions(st) {
 // What a button under the table sends: once, however often it is pressed before
 // the server has answered. A second "Check" would count for the next card.
 function sendOnce(message) {
-  if (S.answered === S.state) return;
-  S.answered = S.state;
-  send(message);
+  const question = decisionKey(S.state) || S.state;
+  if (S.answered !== question && press(message)) S.answered = question;
 }
 
 // Over the buttons: whose turn it is, what it costs to stay in, and what your
@@ -1230,7 +1331,7 @@ function renderChat() {
 
 function renderPhrases() {
   fill($('phrases'), PHRASES.map((id) => el('button', { type: 'button', class: 'phrase',
-    onclick: () => send({ type: 'chat', phrase: id }) }, t('phrase.' + id))));
+    onclick: () => { if (press({ type: 'chat', phrase: id })) S.saying.push(null); } }, t('phrase.' + id))));
   $('phrases').setAttribute('aria-label', t('chat.phrases'));
   renderChatControls(S.state);
   renderChat();
@@ -1244,6 +1345,14 @@ function renderChatControls(st) {
   $('chat-send').disabled = muted;
   $('chat-input').placeholder = t(muted ? 'chat.muted' : 'chat.placeholder');
   for (const b of $('phrases').children) b.disabled = muted;
+}
+
+// Messages that did not get to the others: to send again, or to change.
+function unsaid(texts) {
+  const input = $('chat-input'), back = texts.filter(Boolean);
+  if (back.length === 0) return;
+  input.value = [...back, input.value].filter(Boolean).join(' ');
+  notice(t('chat.not_sent'));
 }
 
 // What someone just said, in a bubble over their seat for a few seconds.
@@ -1271,11 +1380,17 @@ function openSeatMenu(name, anchor) {
   const seat = find();
   if (!seat) return;
   const item = (words, run, danger) => menuItem(words, () => { const now = find(); if (now) run(now); }, danger);
-  const kick = (now) => confirmThen(t('confirm.kick', { name }), t('kick.label', { name }),
-                                    () => { const still = find(); if (still) send({ type: 'kick', seat: still.seat }); });
   showMenu(t('options.label', { name }), anchor,
-    item(t(seat.muted ? 'menu.unmute' : 'menu.mute'), (now) => send({ type: 'mute', seat: now.seat, muted: !now.muted })),
-    item(t('menu.remove'), kick, true));
+    item(t(seat.muted ? 'menu.unmute' : 'menu.mute'), (now) => press({ type: 'mute', seat: now.seat, muted: !now.muted })),
+    item(t('menu.remove'), askToRemove, true));
+}
+
+// Whoever it is may have another seat by the time the host has answered.
+function askToRemove({ name, bot }) {
+  confirmThen(t(bot ? 'confirm.kick.bot' : 'confirm.kick', { name }), t('confirm.kick.yes'), () => {
+    const still = S.state && S.state.seats.find((s) => s.name === name && s.bot === bot);
+    if (still) press({ type: 'kick', seat: still.seat });
+  }, false, t('confirm.no'));
 }
 
 const menuItem = (words, run, danger = false) => el('button', { type: 'button', role: 'menuitem', class: danger ? 'danger' : '',
@@ -1288,21 +1403,23 @@ function openGameMenu(anchor) {
   if (!st) return;
   const together = !st.solo;
   showMenu(t('more.label'), anchor,
-    st.game_over ? null : menuItem(t('manage.end'), () => confirmThen(t(together ? 'confirm.end.vote' : 'confirm.end'), t('manage.end'), () => send({ type: 'end_game' }))),
+    st.game_over ? null : menuItem(t('manage.end'), () => confirmThen(t(together ? 'confirm.end.vote' : 'confirm.end'), t('manage.end'), () => press({ type: 'end_game' }))),
     // Between hands of a finished game nothing is lost by starting over: no need to ask.
-    menuItem(t('manage.new'), () => (S.state && S.state.game_over ? send({ type: 'new_game' })
-      : confirmThen(t(together ? 'confirm.new.vote' : 'confirm.new'), t('manage.new'), () => send({ type: 'new_game' })))),
+    menuItem(t('manage.new'), () => (S.state && S.state.game_over ? press({ type: 'new_game' })
+      : confirmThen(t(together ? 'confirm.new.vote' : 'confirm.new'), t('manage.new'), () => press({ type: 'new_game' })))),
+    // Whom the host has sent away; only the host is told.
+    ...(st.removed || []).map((name) => menuItem(t('manage.unkick', { name }), () => press({ type: 'unkick', name }))),
     menuItem(t('manage.leave'), leaveTable, true),
     // The host may close a table of their own; the main table always stays.
     st.host === st.you && st.table && st.table.id !== 1 ? menuItem(t('manage.close'), () => confirmThen(
-      t('confirm.close', { name: tableName(st.table.id, st.table.name) }), t('manage.close'), () => send({ type: 'close_table' }), true), true) : null);
+      t('confirm.close', { name: tableName(st.table.id, st.table.name) }), t('manage.close'), () => press({ type: 'close_table' }), true), true) : null);
 }
 
 // Back to the lobby: at once, unless you still have cards in play. Without a
 // connection there is nobody to tell; the server keeps the seat for a while,
 // as for anyone whose connection is gone.
 function leaveTable() {
-  const leave = () => (S.online ? send({ type: 'leave' }) : onMessage({ type: 'left', reason: 'left' }));
+  const leave = () => (S.online ? press({ type: 'leave' }) : onMessage({ type: 'left', reason: 'left' }));
   const cards = cardsOnLeaving(S.state);
   if (cards) confirmThen(t('confirm.leave.' + cards), t('manage.leave'), leave);
   else leave();
@@ -1387,7 +1504,8 @@ $('chat-form').addEventListener('submit', (e) => {
   const input = $('chat-input');
   const text = input.value.trim();
   if (!text) return;
-  send({ type: 'chat', text });
+  if (!send({ type: 'chat', text })) return notice(t('conn.not_sent'));    // it stays in the box
+  S.saying.push(text);
   input.value = '';
 });
 
@@ -1452,7 +1570,7 @@ function renderStandings() {
            el('th', { class: 'chips' }, t('standings.chips')), el('th', {}, t('standings.net')))),
         el('tbody', {}, rows))),
     el('div', { class: 'foot' },
-      el('button', { class: 'primary', type: 'button', onclick: () => send({ type: 'new_game' }) }, t('manage.new'))));
+      el('button', { class: 'primary', type: 'button', onclick: () => press({ type: 'new_game' }) }, t('manage.new'))));
 }
 
 function showStandings() {
@@ -1481,7 +1599,7 @@ function renderAddBots() {
   count.addEventListener('change', () => { readCount(); count.value = botCount; });
   go.addEventListener('click', () => {
     readCount();
-    send({ type: 'add_bot', style: botStyle, count: botCount });
+    press({ type: 'add_bot', style: botStyle, count: botCount });
     $('bots').close();
   });
   fill($('bots'),
@@ -1515,6 +1633,9 @@ function confirmThen(question, yes, then, danger = false, no = t('confirm.cancel
 }
 
 function notice(text) {
+  // Over the table, or, when the chat is up on a phone, there: it covers the table.
+  const place = document.querySelector(S.sheet ? '.side' : '.floor');
+  if ($('notice').parentNode !== place) place.append($('notice'));
   $('notice').textContent = text;
   clearTimeout(S.noticeTimer);
   S.noticeTimer = setTimeout(() => { $('notice').textContent = ''; }, 5000);
@@ -1558,12 +1679,9 @@ for (const kind of ['pointerup', 'touchend', 'keydown']) {
   }, { capture: true, passive: true });
 }
 
-// Back from a locked screen or another app: the connection may have died
-// meanwhile without a word.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  S.heard = S.asked = 0;
-  checkConnection();
+  tryNow();
   keepAwake();
 });
 
@@ -1649,6 +1767,7 @@ $('name').addEventListener('input', () => {
 $('name').value = remembered(localStorage, 'th.name') || '';
 renderAll();
 setInterval(tick, 250);
-setInterval(checkConnection, 1000);
-window.addEventListener('online', () => { S.heard = S.asked = 0; });   // another network, perhaps: ask now
+setInterval(checkConnection, 500);
+window.addEventListener('online', tryNow);
+window.addEventListener('offline', () => { if (S.ws) giveUpOn(S.ws); });
 connect();

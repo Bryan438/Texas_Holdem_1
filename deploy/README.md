@@ -55,10 +55,9 @@ sudo /opt/thserver/src/deploy/update.sh   # install the latest main and restart
 Ubuntu installs security updates by itself, once a day between 06:00 and 07:00 UTC. When one
 replaces a library that thserver uses, the server has to restart to use the new one. That
 would end every game, so `update.sh` puts a file in `/etc/needrestart/restart.d` that makes
-it wait until nobody has a seat or chips at any table: ten minutes after everybody has left
-a table that was opened from the lobby, an hour after for the main table, which keeps the
-chips of people who may come back that long. A page that stays open at a table holds the
-restart up.
+it wait until nobody has a seat or chips at any table: ten minutes after everybody has left,
+or two hours if a hand was played, because a table keeps the chips of people who may come back
+that long. A page that stays open at a table holds the restart up.
 
 Caddy may be restarted at once. The pages then reconnect by themselves, and every seat is
 kept.
@@ -73,8 +72,8 @@ kept.
   keepalive notices peers that vanish.
 - Nobody can make the others wait: a client that does not read what it is sent, or sends far
   more than a player would, is cut off.
-- One address can have at most 5 tables open, and after 5 wrong passwords within a minute it
-  has to wait.
+- One address can have at most 5 tables open (a new one then takes the place of one that has
+  been empty for ten minutes), and after 5 wrong passwords within a minute it has to wait.
 - The service runs as `poker`, can write only to `/var/lib/thserver`, and gets no new
   privileges (see `thserver.service`).
 - Private tables have a password. There are no accounts yet: anyone with the link can

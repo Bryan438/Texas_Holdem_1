@@ -108,6 +108,9 @@ void table::on_message(int client, const std::string& line){
   else if(type == "kick"){
     handle_kick(client, msg);
   }
+  else if(type == "unkick"){
+    handle_unkick(client, msg);
+  }
   else if(type == "rebuy"){
     handle_rebuy(client);
   }
@@ -175,6 +178,17 @@ bool table::fold_absent(int s){
   return false;
 }
 
+// A field of a message that holds a text; "" when it is not there, or no text.
+static std::string text_of(const json& msg, const char* field){
+  return msg.contains(field) && msg[field].is_string() ? msg[field].get<std::string>() : std::string();
+}
+
+// Which browser a join comes from, if it says so and makes sense.
+static std::string device_of(const json& msg){
+  std::string device = text_of(msg, "device");
+  return device.size() <= 64 ? device : "";
+}
+
 // The portrait asked for in a join, if it says anything about one. The table
 // only passes the number on (the page draws it), so a wrong one is no reason
 // to turn somebody away: it counts as none.
@@ -184,6 +198,12 @@ static void read_face(player& p, const json& msg){
   }
   int64_t face = msg["face"].is_number_integer() ? msg["face"].get<int64_t>() : 0;
   p.face = face >= 1 && face <= 99 ? (int)face : 0;
+}
+
+// Who is behind this connection, as far as a join says.
+static void read_origin(player& p, const json& msg){
+  p.device = device_of(msg);
+  p.from = text_of(msg, "from");
 }
 
 void table::handle_join(int client, const json& msg){
@@ -200,13 +220,19 @@ void table::handle_join(int client, const json& msg){
     send_error(client, "name must be 1-24 printable characters", "name_invalid");
     return;
   }
+  if(keeps_out(msg)){
+    send_error(client, "you were removed from this table: only its host can let you back", "removed");
+    return;
+  }
+  const std::string token = text_of(msg, "token");
 
   // Same name as a disconnected player, or one who left during this hand: take
   // that seat (and its chips) back, but only with the token that player was
-  // given, so nobody else can.
+  // given, so nobody else can. A name that only looks the same is the same name:
+  // the others could not tell the two apart.
   for(size_t i = 0; i < seats.size(); i++){
-    if(seats[i]->name == name){
-      std::string token = msg.contains("token") && msg["token"].is_string() ? msg["token"].get<std::string>() : "";
+    if(looks_of(seats[i]->name) == looks_of(name)){
+      name = seats[i]->name;
       if(seats[i]->leaving && token != seats[i]->token){
         send_error(client, "\"" + name + "\" has just left; the seat is free once this hand is over",
                    "name_leaving");
@@ -230,6 +256,7 @@ void table::handle_join(int client, const json& msg){
       seats[i]->timeouts = 0;
       seats[i]->idle = false;
       read_face(*seats[i], msg);
+      read_origin(*seats[i], msg);
       if(old >= 0){
         send(old, {{"type", "left"}, {"reason", "replaced"}});
       }
@@ -250,10 +277,10 @@ void table::handle_join(int client, const json& msg){
   // Someone who left this game comes back to the chips they had, and only
   // they can: the name stays theirs until a new game.
   for(size_t i = 0; i < departed.size(); i++){
-    if(departed[i].name != name){
+    if(looks_of(departed[i].name) != looks_of(name)){
       continue;
     }
-    std::string token = msg.contains("token") && msg["token"].is_string() ? msg["token"].get<std::string>() : "";
+    name = departed[i].name;
     if(token.empty() || token != departed[i].token){
       send_error(client, "\"" + name + "\" left this game with chips; only their client can come back "
                          "with that name (pick another one)", "name_left");
@@ -276,6 +303,7 @@ void table::handle_join(int client, const json& msg){
     p.token = back.token;
     p.face = back.face;
     read_face(p, msg);
+    read_origin(p, msg);
     welcome(client, s, name, p.token);
     event(name + " is back with " + std::to_string(p.stack) + " chips" +
           (current_stage == WAITING ? "" : " (plays from the next hand)"),
@@ -298,6 +326,7 @@ void table::handle_join(int client, const json& msg){
   p.bot = msg.contains("bot") && msg["bot"].is_boolean() && msg["bot"].get<bool>();
   p.token = make_token();
   read_face(p, msg);
+  read_origin(p, msg);
   welcome(client, s, name, p.token);
   event(name + " joined" + (current_stage == WAITING ? "" : " (plays from the next hand)"),
         {{"kind", "joined"}, {"name", name}, {"next_hand", current_stage != WAITING}});
@@ -339,7 +368,7 @@ int table::take_seat(){
     for(size_t i = 0; i < seats.size(); i++){
       if(!seats[i]->connected){
         const player& gone = *seats[i];
-        departed.push_back({gone.name, gone.token, gone.stack, gone.buy_in, gone.bot, gone.face});
+        keep_in_mind(departed, {gone.name, gone.token, gone.stack, gone.buy_in, gone.bot, gone.face});
         seats[i].reset(new player());
         return i;
       }
@@ -354,7 +383,9 @@ std::string table::house_bot_name(const std::string& style) const{
   if(style != "rl" && !label.empty()) label[0] = std::toupper((unsigned char)label[0]);
   for(int n = 1; ; n++){
     std::string name = label + " " + std::to_string(n);
-    bool used = std::any_of(seats.begin(), seats.end(), [&](const std::unique_ptr<player>& p){ return p->name == name; });
+    bool used = std::any_of(seats.begin(), seats.end(), [&](const std::unique_ptr<player>& p){
+      return looks_of(p->name) == looks_of(name);
+    });
     if(!used) return name;
   }
 }
@@ -620,6 +651,9 @@ void table::end_game(const std::string& by, bool voted){
 void table::remove_player(int s, bool kicked, const std::string& by){
   player& p = *seats[s];
   const std::string name = p.name;
+  if(kicked && !p.house){
+    keep_out(s);
+  }
   if(p.connected && p.socket >= 0){
     json told = {{"type", "left"}, {"reason", kicked ? "kicked" : "left"}};
     if(!by.empty()) told["by"] = by;
@@ -754,6 +788,69 @@ void table::handle_kick(int client, const json& msg){
     return;
   }
   remove_player(target, true, seats[s]->name);
+}
+
+// Whoever is sent away stays away. They would only need another name, so their
+// browser is remembered too, and the address they came from, unless somebody
+// else is here with the same: friends in one room share an address.
+void table::keep_out(int s){
+  const player& p = *seats[s];
+  auto only_theirs = [&](std::string player::*what){
+    bool shared = std::any_of(seats.begin(), seats.end(), [&](const std::unique_ptr<player>& q){
+      return q.get() != &p && q->connected && (*q).*what == p.*what;    // not a seat they left themselves
+    });
+    return shared ? "" : p.*what;
+  };
+  keep_in_mind(removed, {p.name, p.token, only_theirs(&player::device), p.bot ? "" : only_theirs(&player::from)});
+}
+
+static bool same(const std::string& a, const std::string& b){
+  return !a.empty() && a == b;
+}
+
+bool table::removed_player::is(const json& join) const{
+  return same(text_of(join, "token"), token) || same(device_of(join), device);
+}
+
+bool table::removed_player::lives_with(const json& join) const{
+  return same(text_of(join, "from"), from);
+}
+
+// An address may be somebody else's as well: whoever had a place here before
+// comes back to it all the same.
+bool table::keeps_out(const json& join) const{
+  bool has_place = holds_place(text_of(join, "name"), text_of(join, "token"));
+  return std::any_of(removed.begin(), removed.end(), [&](const removed_player& r){
+    return r.is(join) || (!has_place && r.lives_with(join));
+  });
+}
+
+void table::let_back(const json& join){
+  removed.erase(std::remove_if(removed.begin(), removed.end(), [&](const removed_player& r){
+    return r.is(join) || r.lives_with(join);
+  }), removed.end());
+}
+
+// The host lets someone back whom they, or the host before them, sent away.
+void table::handle_unkick(int client, const json& msg){
+  int s = seat_of(client);
+  if(seats[s]->bot){
+    send_error(client, "bots cannot let players back", "bots_cannot");
+    return;
+  }
+  if(!leads(s, client, "let players back")){
+    return;
+  }
+  const std::string name = text_of(msg, "name");
+  auto theirs = std::remove_if(removed.begin(), removed.end(), [&](const removed_player& r){ return r.name == name; });
+  if(theirs == removed.end()){
+    send_error(client, "nobody called \"" + name + "\" was removed", "not_removed");
+    return;
+  }
+  removed.erase(theirs, removed.end());
+  event(name + " may sit down here again, says " + seats[s]->name,
+        {{"kind", "unkicked"}, {"name", name}, {"by", seats[s]->name}});
+  broadcast_state();
 }
 
 // ---------------------------------------------------------------- chat
@@ -920,7 +1017,7 @@ void table::handle_rebuy(int client){
 void table::erase_seat(int s){
   const player& p = *seats[s];
   if(!p.house){
-    departed.push_back({p.name, p.token, p.stack, p.buy_in, p.bot, p.face});
+    keep_in_mind(departed, {p.name, p.token, p.stack, p.buy_in, p.bot, p.face});
   }
   seats.erase(seats.begin() + s);
   if(dealer >= s){
@@ -982,6 +1079,7 @@ bool table::kick(const std::string& name, std::string& error){
 bool table::holds_place(std::string name, const std::string& token) const{
   auto theirs = [&](const auto& p){ return p.name == name && p.token == token; };
   return !token.empty() && clean_name(name) &&
+         std::none_of(removed.begin(), removed.end(), theirs) &&       // sent away: no longer their place
          (std::any_of(seats.begin(), seats.end(), [&](const std::unique_ptr<player>& p){ return theirs(*p); }) ||
           std::any_of(departed.begin(), departed.end(), theirs));
 }
@@ -1734,6 +1832,13 @@ json table::state_for(int viewer) const{
   }
   if(game_over){
     st["standings"] = standings();
+  }
+  if(!removed.empty() && viewer >= 0 && st["host"] == viewer){
+    json names = json::array();
+    for(const removed_player& r : removed){
+      if(std::find(names.begin(), names.end(), json(r.name)) == names.end()) names.push_back(r.name);
+    }
+    st["removed"] = names;                // whom the host may let back
   }
   if(current_stage == WAITING && next_hand_at > 0){
     st["next_hand_in"] = std::max<int64_t>(0, (next_hand_at - now_ms() + 999) / 1000);
